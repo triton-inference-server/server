@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2022-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -108,6 +108,12 @@ mkdir -p $MODELSDIR/custom_identity_int32/1 && (cd $MODELSDIR/custom_identity_in
     echo -e 'parameters [{ key: "execute_delay_ms" \n value: { string_value: "500" } }, { key: "enable_custom_tracing" \n value: { string_value: "true" } }]' >> config.pbtxt)
 
 RET=0
+if ! LD_LIBRARY_PATH=/opt/tritonserver/lib:${LD_LIBRARY_PATH} \
+    ./grpc_carrier_test >grpc_carrier_test.log 2>&1; then
+    cat grpc_carrier_test.log
+    echo -e "\n***\n*** gRPC trace carrier unit test failed\n***"
+    RET=1
+fi
 
 # set up identity_fp32 model
 mkdir -p $MODELSDIR/identity_fp32/1 && \

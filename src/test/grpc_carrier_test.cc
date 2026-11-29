@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -51,14 +52,16 @@ TEST(GrpcServerCarrierTest, PreservesMetadataValueLength)
   std::copy(traceparent.begin(), traceparent.end(), storage.begin());
   storage[traceparent.size()] = 'X';
 
-  const ::grpc::string_ref metadata_value(storage.data(), traceparent.size());
-  const auto view = GrpcMetadataValueView(metadata_value);
+  const std::multimap<::grpc::string_ref, ::grpc::string_ref> metadata{
+      {"traceparent", {storage.data(), traceparent.size()}}};
+  const auto view = GrpcServerCarrier::LookupMetadata(metadata, "traceparent");
 
   EXPECT_EQ(view.size(), traceparent.size());
   EXPECT_EQ(
       std::string(view.data(), view.size()),
       std::string(traceparent.data(), traceparent.size()));
-  EXPECT_EQ(storage[traceparent.size()], 'X');
+  EXPECT_TRUE(
+      GrpcServerCarrier::LookupMetadata(metadata, "tracestate").empty());
 }
 
 }}}}  // namespace triton::server::grpc
