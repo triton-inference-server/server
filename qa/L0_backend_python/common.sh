@@ -51,7 +51,8 @@ install_build_deps_apt() {
     && . /etc/os-release \
     && echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ $UBUNTU_CODENAME main" | tee /etc/apt/sources.list.d/kitware.list >/dev/null \
     && apt-get update -q=2 \
-    && apt-get install -y --no-install-recommends cmake=4.0.3* cmake-data=4.0.3*
+    && CMAKE_PIN=$(apt-cache madison cmake | grep -qF ' 4.0.3' && echo '=4.0.3*' || true) \
+    && apt-get install -y --no-install-recommends cmake${CMAKE_PIN} cmake-data${CMAKE_PIN}
 }
 
 install_build_deps_yum() {
