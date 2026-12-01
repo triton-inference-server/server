@@ -76,8 +76,8 @@ import requests
 DEFAULT_TRITON_VERSION_MAP = {
     "release_version": "2.76.0dev",
     "triton_container_version": "26.12dev",
-    "upstream_container_version": "26.10",
-    "cuda_dl_base_version": "26.10-cuda13.4",
+    "upstream_container_version": "26.11",
+    "cuda_dl_base_version": "26.11-cuda13.5",
     "ort_version": "1.31.1",
     "ort_openvino_version": "2026.4.1",
     "standalone_openvino_version": "2026.4.1",
@@ -1824,8 +1824,10 @@ def create_docker_build_script(script_name, container_install_dir, container_ci_
         # Passed by name rather than as NAME=value, so the contents, which carry
         # a credential, stay out of this script, which CI publishes as a build
         # artifact.
-        if os.environ.get(GIT_CONFIG_CONTENT_ENV):
-            runargs += ["-e", GIT_CONFIG_CONTENT_ENV]
+        # The ONNX Runtime mirror URL (onnxruntime_backend) is handled alike.
+        for var in (GIT_CONFIG_CONTENT_ENV, "TRITON_MS_ONNXRUNTIME_GIT_REPOSITORY"):
+            if os.environ.get(var):
+                runargs += ["-e", var]
 
         if "TRITON_RELEASE_VERSION" in os.environ:
             runargs += [
