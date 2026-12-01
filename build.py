@@ -59,6 +59,8 @@ import requests
 #   triton version ->
 #     (triton container version,
 #      upstream container version,
+#      cuda-dl-base version (container train and its CUDA version, which
+#        cuda-dl-base publishes as a matched pair and must be bumped together),
 #      ORT version,
 #      ORT OpenVINO version (use None to disable OpenVINO in ORT),
 #      Standalone OpenVINO version,
@@ -72,13 +74,14 @@ import requests
 #
 
 DEFAULT_TRITON_VERSION_MAP = {
-    "release_version": "2.74.0dev",
-    "triton_container_version": "26.10dev",
-    "upstream_container_version": "26.08",
-    "ort_version": "1.30.0",
-    "ort_openvino_version": "2026.3.1",
-    "standalone_openvino_version": "2026.3.1",
-    "dcgm_version": "4.6.1-1",
+    "release_version": "2.76.0dev",
+    "triton_container_version": "26.12dev",
+    "upstream_container_version": "26.11",
+    "cuda_dl_base_version": "26.11-cuda13.5",
+    "ort_version": "1.31.1",
+    "ort_openvino_version": "2026.4.1",
+    "standalone_openvino_version": "2026.4.1",
+    "dcgm_version": "4.7.1-2",
 }
 
 CORE_BACKENDS = ["ensemble"]
@@ -186,6 +189,18 @@ def target_machine():
     if FLAGS and FLAGS.target_machine is not None:
         return FLAGS.target_machine
     return platform.machine().lower()
+
+
+def default_build_container_image():
+    """Image the compile toolchain runs in.
+
+    Always CUDA-capable: the ONNX Runtime and OpenVINO backends build in this
+    container and need the CUDA toolchain even when Triton itself is being
+    built CPU-only.
+    """
+    return "nvcr.io/nvidia/cuda-dl-base:{}-devel-ubuntu24.04".format(
+        FLAGS.cuda_dl_base_version
+    )
 
 
 def container_versions(version, container_version, upstream_container_version):
@@ -661,21 +676,14 @@ def onnxruntime_cmake_args(images, library_paths):
                 )
             )
 
-    if "base" in images:
-        cargs.append(
-            cmake_backend_arg(
-                "onnxruntime", "TRITON_BUILD_CONTAINER", None, images["base"]
-            )
+    cargs.append(
+        cmake_backend_arg(
+            "onnxruntime",
+            "TRITON_BUILD_CONTAINER",
+            None,
+            images.get("base", default_build_container_image()),
         )
-    else:
-        cargs.append(
-            cmake_backend_arg(
-                "onnxruntime",
-                "TRITON_BUILD_CONTAINER_VERSION",
-                None,
-                FLAGS.upstream_container_version,
-            )
-        )
+    )
 
     # TODO: TPRD-333 OpenVino extension is not currently supported by our manylinux build
     if (
@@ -719,21 +727,14 @@ def openvino_cmake_args():
             FLAGS.standalone_openvino_version,
         )
     ]
-    if "base" in images:
-        cargs.append(
-            cmake_backend_arg(
-                "openvino", "TRITON_BUILD_CONTAINER", None, images["base"]
-            )
+    cargs.append(
+        cmake_backend_arg(
+            "openvino",
+            "TRITON_BUILD_CONTAINER",
+            None,
+            images.get("base", default_build_container_image()),
         )
-    else:
-        cargs.append(
-            cmake_backend_arg(
-                "openvino",
-                "TRITON_BUILD_CONTAINER_VERSION",
-                None,
-                FLAGS.upstream_container_version,
-            )
-        )
+    )
     return cargs
 
 
@@ -801,66 +802,45 @@ def install_dcgm_libraries(dcgm_version, target_machine):
             )
         )
         return ""
+
+    # The -core package pins every sub-package (libdcgm, modules, ...) to its
+    # own exact version, so they are discovered from its metadata rather than
+    # listed by name, which differs between DCGM releases.
+    if target_platform() == "rhel":
+        install = r"""
+RUN dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/@ARCH@/cuda-rhel8.repo \
+    && dnf clean expire-cache \
+    && dnf makecache --refresh \
+    && V=1:$DCGM_VERSION \
+    && DEPS=$(dnf -q repoquery --requires datacenter-gpu-manager-4-core-$V \
+              | awk -v v="= $V" 'index($0, v) {print $1"-"$3}') \
+    && dnf install --assumeyes \
+              datacenter-gpu-manager-4-core-$V \
+              datacenter-gpu-manager-4-devel-$V \
+              $DEPS
+"""
     else:
-        # RHEL has the same install instructions for both aarch64 and x86
-        if target_platform() == "rhel":
-            if target_machine == "aarch64":
-                return """
-ENV DCGM_VERSION {}
-# Install DCGM. Steps from https://developer.nvidia.com/dcgm#Downloads
-RUN dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/sbsa/cuda-rhel8.repo \\
-    && dnf clean expire-cache \\
-    && dnf makecache --refresh \\
-    && dnf install --assumeyes \\
-                 datacenter-gpu-manager-4-core-1:{} \\
-                 datacenter-gpu-manager-4-devel-1:{}
-""".format(
-                    dcgm_version, dcgm_version, dcgm_version
-                )
-            else:
-                return """
-ENV DCGM_VERSION {}
-# Install DCGM. Steps from https://developer.nvidia.com/dcgm#Downloads
-RUN dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo \\
-    && dnf clean expire-cache \\
-    && dnf makecache --refresh \\
-    && dnf install --assumeyes \\
-                 datacenter-gpu-manager-4-core-1:{} \\
-                 datacenter-gpu-manager-4-devel-1:{}
-""".format(
-                    dcgm_version, dcgm_version, dcgm_version
-                )
-        else:
-            if target_machine == "aarch64":
-                return """
-ENV DCGM_VERSION {}
-# Install DCGM. Steps from https://developer.nvidia.com/dcgm#Downloads
-RUN curl -o /tmp/cuda-keyring.deb \\
-        https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/sbsa/cuda-keyring_1.1-1_all.deb \\
-      && apt install /tmp/cuda-keyring.deb \\
-      && rm /tmp/cuda-keyring.deb \\
-      && apt update -qq \\
-      && apt install --yes --no-install-recommends \\
-                  datacenter-gpu-manager-4-core=1:{} \\
-                  datacenter-gpu-manager-4-dev=1:{}
-""".format(
-                    dcgm_version, dcgm_version, dcgm_version
-                )
-            else:
-                return """
-ENV DCGM_VERSION {}
-# Install DCGM. Steps from https://developer.nvidia.com/dcgm#Downloads
-RUN curl -o /tmp/cuda-keyring.deb \\
-          https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb \\
-      && apt install /tmp/cuda-keyring.deb \\
-      && rm /tmp/cuda-keyring.deb \\
-      && apt update -qq \\
-      && apt install --yes --no-install-recommends \\
-                   datacenter-gpu-manager-4-core=1:{} \\
-                   datacenter-gpu-manager-4-dev=1:{}
-""".format(
-                    dcgm_version, dcgm_version, dcgm_version
-                )
+        install = r"""
+RUN curl -o /tmp/cuda-keyring.deb \
+          https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/@ARCH@/cuda-keyring_1.1-1_all.deb \
+      && apt install /tmp/cuda-keyring.deb \
+      && rm /tmp/cuda-keyring.deb \
+      && apt update -qq \
+      && V=1:$DCGM_VERSION \
+      && DEPS=$(apt-cache show datacenter-gpu-manager-4-core=$V \
+                | sed -n 's/^Depends: //p' | tr ',' '\n' \
+                | awk -v v="(= $V)" -v V="$V" 'index($0, v) {print $1"="V}') \
+      && apt install --yes --no-install-recommends \
+                datacenter-gpu-manager-4-core=$V \
+                datacenter-gpu-manager-4-dev=$V \
+                $DEPS
+"""
+    arch = "sbsa" if target_machine == "aarch64" else "x86_64"
+    return (
+        "\nENV DCGM_VERSION {}\n".format(dcgm_version)
+        + "# Install DCGM. Steps from https://developer.nvidia.com/dcgm#Downloads"
+        + install.replace("@ARCH@", arch)
+    )
 
 
 # Keys that 'docker build --secret' accepts. A spec may also carry keys that
@@ -1350,8 +1330,9 @@ COPY docker/sagemaker/serve /usr/bin/.
     # This is required since libcublasLt.so is not present during the build
     # stage of the PyTorch backend
     if not FLAGS.enable_gpu and ("pytorch" in backends):
-        df += """
-RUN patchelf --add-needed /usr/local/cuda/lib64/stubs/libcublasLt.so.13 backends/pytorch/libtorch_cuda.so
+        cuda_arch = "sbsa" if target_machine() == "aarch64" else "x86_64"
+        df += f"""
+RUN patchelf --add-needed /usr/local/cuda/targets/{cuda_arch}-linux/lib/libcublasLt.so.13 backends/pytorch/libtorch_cuda.so
 """
     if "tensorrtllm" in backends:
         df += """
@@ -1611,8 +1592,6 @@ COPY --from=min_container /usr/local/cuda/lib64/stubs/libcusparse.so /usr/local/
 COPY --from=min_container /usr/local/cuda/lib64/stubs/libcusolver.so /usr/local/cuda/lib64/stubs/libcusolver.so.12
 COPY --from=min_container /usr/local/cuda/lib64/stubs/libcurand.so /usr/local/cuda/lib64/stubs/libcurand.so.10
 COPY --from=min_container /usr/local/cuda/lib64/stubs/libcufft.so /usr/local/cuda/lib64/stubs/libcufft.so.12
-COPY --from=min_container /usr/local/cuda/lib64/stubs/libcublas.so /usr/local/cuda/lib64/stubs/libcublas.so.13
-COPY --from=min_container /usr/local/cuda/lib64/stubs/libcublasLt.so /usr/local/cuda/lib64/stubs/libcublasLt.so.13
 
 RUN mkdir -p /usr/local/cuda/targets/{cuda_arch}-linux/lib
 COPY --from=min_container /usr/local/cuda/lib64/libcudart.so.13 /usr/local/cuda/targets/{cuda_arch}-linux/lib/.
@@ -1622,6 +1601,8 @@ COPY --from=min_container /usr/local/cuda/lib64/libcufile.so.0 /usr/local/cuda/t
 COPY --from=min_container /usr/local/cuda/lib64/libnvrtc.so.13 /usr/local/cuda/targets/{cuda_arch}-linux/lib/.
 COPY --from=min_container /usr/local/cuda/lib64/libcusparseLt.so.0 /usr/local/cuda/targets/{cuda_arch}-linux/lib/.
 COPY --from=min_container /usr/local/cuda/lib64/libnvshmem_host.so.3 /usr/local/cuda/targets/{cuda_arch}-linux/lib/.
+COPY --from=min_container /usr/local/cuda/lib64/libcublasLt.so.13 /usr/local/cuda/targets/{cuda_arch}-linux/lib/.
+COPY --from=min_container /usr/local/cuda/lib64/libcublas.so.13 /usr/local/cuda/targets/{cuda_arch}-linux/lib/.
 
 RUN mkdir -p /opt/hpcx/ucc/lib/ /opt/hpcx/ucx/lib/
 COPY --from=min_container /opt/hpcx/ucc/lib/libucc.so.1 /opt/hpcx/ucc/lib/libucc.so.1
@@ -1693,16 +1674,15 @@ def create_build_dockerfiles(
     elif target_platform() == "rhel":
         raise KeyError("A base image must be specified when targeting RHEL")
     elif FLAGS.enable_gpu:
-        base_image = "nvcr.io/nvidia/tritonserver:{}-py3-min".format(
-            FLAGS.upstream_container_version
-        )
+        base_image = default_build_container_image()
     else:
         base_image = "ubuntu:24.04"
 
-    if "inference" in images:
-        inference_image = images["inference"]
-    else:
-        inference_image = None
+    # Unless --image=inference is given, the runtime image is the build image.
+    # The cuda-dl-base inference-runtime image lacks libnvinfer-bin, so
+    # shipping on it drops trtexec from the tritonserver image and from every
+    # image built on top of it, such as the QA image.
+    inference_image = images.get("inference")
 
     dockerfileargmap = {
         "NVIDIA_BUILD_REF": "" if FLAGS.build_sha is None else FLAGS.build_sha,
@@ -1844,8 +1824,10 @@ def create_docker_build_script(script_name, container_install_dir, container_ci_
         # Passed by name rather than as NAME=value, so the contents, which carry
         # a credential, stay out of this script, which CI publishes as a build
         # artifact.
-        if os.environ.get(GIT_CONFIG_CONTENT_ENV):
-            runargs += ["-e", GIT_CONFIG_CONTENT_ENV]
+        # The ONNX Runtime mirror URL (onnxruntime_backend) is handled alike.
+        for var in (GIT_CONFIG_CONTENT_ENV, "TRITON_MS_ONNXRUNTIME_GIT_REPOSITORY"):
+            if os.environ.get(var):
+                runargs += ["-e", var]
 
         if "TRITON_RELEASE_VERSION" in os.environ:
             runargs += [
@@ -2021,6 +2003,7 @@ def core_build(
     )
 
     cmake_script.cp(os.path.join(repo_dir, "LICENSE"), install_dir)
+    cmake_script.cp(os.path.join(repo_dir, "THIRD-PARTY-NOTICES.txt"), install_dir)
     cmake_script.cp(os.path.join(repo_dir, "TRITON_VERSION"), install_dir)
 
     # If requested, package the source code for all OSS used to build.
@@ -2541,7 +2524,7 @@ if __name__ == "__main__":
         "--image",
         action="append",
         required=False,
-        help='Use specified Docker image in build as <image-name>,<full-image-name>. <image-name> can be "base", "gpu-base", or "pytorch".',
+        help='Use specified Docker image in build as <image-name>,<full-image-name>. <image-name> can be "base", "gpu-base", "pytorch", or "inference".',
     )
 
     parser.add_argument(
@@ -2707,6 +2690,12 @@ if __name__ == "__main__":
         required=False,
         default=DEFAULT_TRITON_VERSION_MAP["upstream_container_version"],
         help="This flag sets the upstream container version for Triton Inference Server to be built. Default: the latest released version.",
+    )
+    parser.add_argument(
+        "--cuda-dl-base-version",
+        required=False,
+        default=DEFAULT_TRITON_VERSION_MAP["cuda_dl_base_version"],
+        help="This flag sets the cuda-dl-base container train and its CUDA version, as a matched pair, used for the default build base image. Default: the latest supported version.",
     )
     parser.add_argument(
         "--ort-version",

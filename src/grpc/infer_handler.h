@@ -1726,6 +1726,7 @@ class GrpcServerCarrier : public otel_cntxt::propagation::TextMapCarrier {
   {
     auto it = metadata.find({key.data(), key.size()});
     if (it != metadata.end()) {
+      // grpc::string_ref is not null-terminated, so pass its size.
       return {it->second.data(), it->second.size()};
     }
     return "";
