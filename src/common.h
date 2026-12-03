@@ -76,8 +76,9 @@ constexpr int32_t HTTP_MAX_JSON_NESTING_DEPTH = 100;
 // Default maximum allowed HTTP request input size in bytes (64MB)
 constexpr size_t HTTP_DEFAULT_MAX_INPUT_SIZE = 1 << 26;
 
-// Minimum limit on the memory used to parse the JSON of an HTTP request in
-// bytes (1MB), so that small requests can be parsed with any input size limit
+// Minimum value of --http-max-input-size in bytes (1MB). The value also limits
+// the memory used to parse the JSON of an HTTP request, and parsing needs some
+// memory even when the request is small
 constexpr size_t HTTP_JSON_PARSE_SIZE_MIN = 1 << 20;
 
 /// Reserved parameter keys for Triton usage (also HTTP/gRPC header forward).

@@ -503,8 +503,9 @@ TritonParser::SetupOptions()
       {OPTION_HTTP_MAX_INPUT_SIZE, "http-max-input-size", Option::ArgInt,
        ("Maximum allowed HTTP request input size in bytes. For compressed "
         "requests, this also limits the decompressed size. For JSON requests, "
-        "this also limits the memory used to parse the request, with a minimum "
-        "of 1MB. Default is " +
+        "this also limits the memory used to parse the request. The value must "
+        "be at least " +
+        std::to_string(HTTP_JSON_PARSE_SIZE_MIN) + " bytes (1MB). Default is " +
         std::to_string(HTTP_DEFAULT_MAX_INPUT_SIZE) + " bytes (64MB).")});
   http_options_.push_back(
       {OPTION_HTTP_RESTRICTED_API, "http-restricted-api",
@@ -1415,6 +1416,11 @@ TritonParser::Parse(int argc, char** argv)
           if (temp_input_size <= 0) {
             throw ParseException(
                 "Error: --http-max-input-size must be greater than 0.");
+          }
+          if (static_cast<size_t>(temp_input_size) < HTTP_JSON_PARSE_SIZE_MIN) {
+            throw ParseException(
+                "Error: --http-max-input-size must be at least " +
+                std::to_string(HTTP_JSON_PARSE_SIZE_MIN) + " bytes (1MB).");
           }
           lparams.http_max_input_size_ = temp_input_size;
           break;

@@ -926,8 +926,8 @@ set -e
 kill $SERVER_PID
 wait $SERVER_PID
 
-# Now run with decreased size limit (64KB) - small JSON inputs should still succeed
-SERVER_ARGS="--model-repository=${MODELDIR} --http-max-input-size=$((2**16))"
+# Now run with decreased size limit (1MB, the minimum) - small JSON inputs should still succeed
+SERVER_ARGS="--model-repository=${MODELDIR} --http-max-input-size=$((2**20))"
 SERVER_LOG="./inference_server_decreased_limit.log"
 CLIENT_LOG="./http_input_size_limit_decreased.log"
 run_server
@@ -978,6 +978,22 @@ if [ "$SERVER_PID" != "0" ]; then
     RET=1
 elif [ `grep -c "Error: --http-max-input-size must be greater than 0." ${SERVER_LOG}` != "1" ]; then
     echo -e "\n***\n*** Failed. Expected '--http-max-input-size must be greater than 0' to be found in log\n***"
+    cat $SERVER_LOG
+    RET=1
+fi
+
+# Test with max input size below the minimum (1MB) - should fail to start
+SERVER_ARGS="--model-repository=${MODELDIR} --http-max-input-size=1048575"
+SERVER_LOG="./inference_server_below_minimum_limit.log"
+CLIENT_LOG="./http_input_size_limit_below_minimum.log"
+run_server
+if [ "$SERVER_PID" != "0" ]; then
+    echo -e "\n***\n*** Server should not start with max input size below the minimum\n***"
+    kill $SERVER_PID
+    wait $SERVER_PID
+    RET=1
+elif [ `grep -c "Error: --http-max-input-size must be at least 1048576 bytes (1MB)." ${SERVER_LOG}` != "1" ]; then
+    echo -e "\n***\n*** Failed. Expected '--http-max-input-size must be at least 1048576 bytes (1MB)' to be found in log\n***"
     cat $SERVER_LOG
     RET=1
 fi

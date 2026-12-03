@@ -49,7 +49,7 @@ BYTES_PER_INT64 = (
 )
 DEFAULT_LIMIT_BYTES = 64 * MIB  # 64MB default limit
 INCREASED_LIMIT_BYTES = 128 * MIB  # 128MB increased limit
-DECREASED_LIMIT_BYTES = 2**16  # 64KB decreased limit
+DECREASED_LIMIT_BYTES = 2**20  # 1MB decreased limit (the minimum)
 
 # Calculate element counts for size limits
 DEFAULT_LIMIT_ELEMENTS = DEFAULT_LIMIT_BYTES // BYTES_PER_FP32  # 16,777,216 elements
@@ -932,9 +932,8 @@ class InferSizeLimitTest(TestResultCollector):
         big = [1] * elements_per_input
 
         # INPUT0 at the top level, INPUT1 inside the nested 'parameters' object.
-        # With the default limit, this request is already over the limit when
-        # its JSON is parsed. test_decreased_limit_json covers the cumulative
-        # size of the inputs with a limit that the parsed JSON stays under.
+        # This request is already over the limit when its JSON is parsed, which
+        # takes more memory than the inputs it holds.
         bypass_payload = {"INPUT0": big, "parameters": {"INPUT1": big}}
         response = requests.post(url, headers=headers, json=bypass_payload)
 
@@ -1052,16 +1051,14 @@ class InferSizeLimitTest(TestResultCollector):
         )
 
     def test_decreased_limit_json(self):
-        """Test JSON inputs with custom limit set under 1MB.
+        """Test JSON inputs with custom limit set to the minimum of 1MB.
 
-        The memory used to parse a JSON request is then limited to 1MB, so
-        that small requests can still be parsed. The size of the request and
-        of its inputs is limited to the configured limit.
+        The limit applies to the size of a JSON request and to the memory
+        used to parse it.
         """
         model = "onnx_int32_int32_int32"  # two INT32 inputs: INPUT0, INPUT1
         url = f"http://localhost:8000/v2/models/{model}/generate"
         headers = {"Content-Type": "application/json"}
-        bytes_per_int32 = 4
 
         # INPUT0 at the top level, INPUT1 inside the nested 'parameters' object.
         small = [1] * 16
@@ -1074,7 +1071,7 @@ class InferSizeLimitTest(TestResultCollector):
                 "utf-8"
             )
 
-        # Test case 1: JSON payload just over the 64KB configured limit (should fail)
+        # Test case 1: JSON payload just over the 1MB configured limit (should fail)
         json_over = pad_json(small_json, DECREASED_LIMIT_BYTES + 1)
         response = requests.post(url, headers=headers, data=json_over)
         self.assertEqual(
@@ -1089,7 +1086,8 @@ class InferSizeLimitTest(TestResultCollector):
         self.assertIn(" bytes exceeds the maximum allowed input size of ", error_msg)
         self.assertIn("Use --http-max-input-size to increase the limit.", error_msg)
 
-        # Test case 2: JSON payload of exactly the 64KB configured limit (should succeed)
+        # Test case 2: JSON payload of exactly the 1MB configured limit (should succeed)
+        # The padding does not add to the memory used to parse the payload.
         json_at = pad_json(small_json, DECREASED_LIMIT_BYTES)
         response = requests.post(url, headers=headers, data=json_at)
         self.assertEqual(
@@ -1100,46 +1098,16 @@ class InferSizeLimitTest(TestResultCollector):
             ),
         )
 
-        # Test case 3: JSON payload of exactly the 64KB configured limit that
+        # Test case 3: JSON payload of exactly the 1MB configured limit that
         # takes more than 1MB of memory to parse (should fail)
-        # The error shows the 1MB limit on the memory used to parse the JSON.
         nesting_depth = DECREASED_LIMIT_BYTES // 2
         nested_json = ("[" * nesting_depth + "]" * nesting_depth).encode("utf-8")
         self.assertEqual(len(nested_json), DECREASED_LIMIT_BYTES)
 
         response = requests.post(url, headers=headers, data=nested_json)
-        self._assert_parsed_size_error(response, len(nested_json), MIB)
-
-        # Test case 4: Inputs that are each under the 64KB configured limit,
-        # but together over it (should fail)
-        # The JSON payload is under the configured limit and takes less than
-        # 1MB to parse, so the request is rejected for the cumulative size of
-        # its inputs.
-        elements_per_input = (
-            DECREASED_LIMIT_BYTES // bytes_per_int32 // 2 + OFFSET_ELEMENTS
+        self._assert_parsed_size_error(
+            response, len(nested_json), DECREASED_LIMIT_BYTES
         )
-        self.assertLess(elements_per_input * bytes_per_int32, DECREASED_LIMIT_BYTES)
-        self.assertGreater(
-            2 * elements_per_input * bytes_per_int32, DECREASED_LIMIT_BYTES
-        )
-        big = [1] * elements_per_input
-        large_json = json.dumps({"INPUT0": big, "parameters": {"INPUT1": big}}).encode(
-            "utf-8"
-        )
-        self.assertLess(len(large_json), DECREASED_LIMIT_BYTES)
-
-        response = requests.post(url, headers=headers, data=large_json)
-        self.assertEqual(
-            400,
-            response.status_code,
-            "Expected 400 for inputs over the cumulative size limit, got: {} ({!r})".format(
-                response.status_code, response.content[:200]
-            ),
-        )
-        error_msg = response.content.decode()
-        self.assertIn("request size of ", error_msg)
-        self.assertIn(" bytes exceeds the maximum allowed input size of ", error_msg)
-        self.assertIn("Use --http-max-input-size to increase the limit.", error_msg)
 
 
 if __name__ == "__main__":
