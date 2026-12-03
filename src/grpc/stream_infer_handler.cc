@@ -47,8 +47,7 @@ StreamInferResponseAlloc(
 
   if (response == nullptr) {
     return TRITONSERVER_ErrorNew(
-        TRITONSERVER_ERROR_INTERNAL,
-        "Unable to access the last allocated response");
+        TRITONSERVER_ERROR_CANCELLED, "gRPC stream is closed");
   }
 
   return ResponseAllocatorHelper(
@@ -66,7 +65,10 @@ StreamInferResponseStart(TRITONSERVER_ResponseAllocator* allocator, void* userp)
           userp);
 
   // Move to the next response object
-  payload->response_queue_->AllocateResponse();
+  if (!payload->response_queue_->AllocateResponse()) {
+    return TRITONSERVER_ErrorNew(
+        TRITONSERVER_ERROR_CANCELLED, "gRPC stream is closed");
+  }
 
   return nullptr;  // success
 }
@@ -139,7 +141,7 @@ ModelStreamInferHandler::PostAcceptRequest()
 
   service_->RequestModelStreamInfer(
       state->context_->ctx_.get(), state->context_->responder_.get(), cq_, cq_,
-      state);
+      state->StreamTag());
 
   LOG_VERBOSE(1) << "New request handler for " << Name() << ", "
                  << state->unique_id_;
@@ -149,35 +151,38 @@ bool
 ModelStreamInferHandler::Process(
     InferHandler::State* state, bool rpc_ok, bool is_notification)
 {
-  if (is_notification) {
-    state->context_->SetReceivedNotification(true);
+  if (!is_notification && rpc_ok && (state->step_ == Steps::START)) {
+    StartNewRequest();
   }
-  // Because gRPC doesn't allow concurrent writes on the
-  // the stream we only have a single handler thread that
-  // reads from the completion queue. Hence, cancellation
-  // notification will be received on the same handler
-  // thread.
-  // This means that we only need to take care of
-  // synchronizing this thread and the ResponseComplete
-  // threads.
-  if (state->context_->ReceivedNotification()) {
-    std::lock_guard<std::recursive_mutex> lock(state->step_mtx_);
-    if (state->IsGrpcContextCancelled()) {
-      if (is_notification) {
-        // This is the cancellation notification
+  // Reads may block in core submission; other completions serialize with
+  // response publication and stream closure.
+  std::unique_lock<std::recursive_mutex> completion_lock(
+      state->context_->mu_, std::defer_lock);
+  if (is_notification || (state->step_ != Steps::READ)) {
+    completion_lock.lock();
+  }
+  {
+    std::lock_guard<std::recursive_mutex> lock(state->context_->mu_);
+    if (is_notification) {
+      state->context_->SetReceivedNotification(true);
+      if (state->context_->ctx_->IsCancelled()) {
         LOG_VERBOSE(1) << "Cancellation notification received for " << Name()
-                       << ", rpc_ok=" << rpc_ok << ", context "
-                       << state->context_->unique_id_ << " step "
-                       << state->context_->step_ << ", state "
-                       << state->unique_id_ << " step " << state->step_;
+                       << ", context " << state->context_->unique_id_
+                       << ", state " << state->unique_id_;
       }
-
-      bool resume = state->context_->HandleCancellation(state, rpc_ok, Name());
-      return resume;
-    } else {
-      if (state->context_->HandleCompletion()) {
-        return true;
+    } else if (state->context_->stream_writing_state_ == state) {
+      state->context_->stream_writing_state_ = nullptr;
+      if (state->context_->stream_closed_) {
+        state->context_->ongoing_write_ = false;
+        state->context_->FinishStreamError(rpc_ok);
       }
+    }
+    if (is_notification || state->context_->stream_closed_) {
+      state->context_->CloseStream();
+      return false;
+    }
+    if (state->stream_retired_) {
+      return false;
     }
   }
 
@@ -198,15 +203,12 @@ ModelStreamInferHandler::Process(
       return false;
     }
 
-    // Start a new request to replace this one...
-    StartNewRequest();
-
     if (ExecutePrecondition(state)) {
       // Since this is the start of a connection, 'state' hasn't been
       // used yet so use it to read a request off the connection.
       state->context_->step_ = Steps::READ;
       state->step_ = Steps::READ;
-      state->context_->responder_->Read(&state->request_, state);
+      state->context_->responder_->Read(&state->request_, state->StreamTag());
     } else {
       // Precondition is not satisfied, cancel the stream
       state->context_->step_ = Steps::COMPLETE;
@@ -215,7 +217,7 @@ ModelStreamInferHandler::Process(
           ::grpc::StatusCode::UNAVAILABLE,
           std::string("This protocol is restricted, expecting header '") +
               restricted_kv_.first + "'");
-      state->context_->responder_->Finish(status, state);
+      state->context_->responder_->Finish(status, state->StreamTag());
       return !finished;
     }
     state->context_->ExtractStateFromHeaders(state);
@@ -239,7 +241,7 @@ ModelStreamInferHandler::Process(
         state->context_->responder_->Finish(
             state->context_->finish_ok_ ? ::grpc::Status::OK
                                         : ::grpc::Status::CANCELLED,
-            state);
+            state->StreamTag());
       } else {
         state->step_ = Steps::FINISH;
         finished = true;
@@ -348,6 +350,15 @@ ModelStreamInferHandler::Process(
     auto response_release_payload = std::make_unique<ResponseReleasePayload>(
         state, std::move(shm_regions_info), shm_manager_);
 
+    // Retain input and allocator storage until both backend callbacks finish.
+    auto release_state = [](void* state) {
+      static_cast<State*>(state)->StreamUnref();
+    };
+    request_release_payload->stream_lifetime_ = {
+        state->StreamTag(), release_state};
+    response_release_payload->stream_lifetime_ = {
+        state->StreamTag(), release_state};
+
     if (err == nullptr) {
       err = TRITONSERVER_InferenceRequestSetReleaseCallback(
           irequest, InferRequestComplete,
@@ -393,6 +404,12 @@ ModelStreamInferHandler::Process(
     } else {
       // If there was an error then enqueue the error response and show
       // it to be ready for writing.
+      std::lock_guard<std::recursive_mutex> error_lock(state->context_->mu_);
+      if (state->context_->stream_closed_) {
+        TRITONSERVER_ErrorDelete(err);
+        state->context_->CloseStream();
+        return false;
+      }
       inference::ModelStreamInferResponse* response;
       if (state->is_decoupled_) {
         state->response_queue_->AllocateResponse();
@@ -454,6 +471,11 @@ ModelStreamInferHandler::Process(
     // Now that the inference request is in flight, create a copy of
     // 'state' and use it to attempt another read from the connection
     // (i.e the next request in the stream).
+    std::lock_guard<std::recursive_mutex> read_lock(context->mu_);
+    if (context->stream_closed_) {
+      context->CloseStream();
+      return false;
+    }
     State* next_read_state =
         StateNew(tritonserver_.get(), context, Steps::READ);
 
@@ -467,7 +489,7 @@ ModelStreamInferHandler::Process(
 #endif  // TRITON_ENABLE_TRACING
 
     next_read_state->context_->responder_->Read(
-        &next_read_state->request_, next_read_state);
+        &next_read_state->request_, next_read_state->StreamTag());
   } else if (state->step_ == Steps::PARTIAL_COMPLETION) {
     state->step_ = Steps::COMPLETE;
   } else if (state->step_ == Steps::COMPLETE) {
@@ -602,6 +624,10 @@ ModelStreamInferHandler::Process(
 void
 ModelStreamInferHandler::StateWriteResponse(InferHandler::State* state)
 {
+  std::lock_guard<std::recursive_mutex> context_lock(state->context_->mu_);
+  if (state->context_->stream_closed_) {
+    return;
+  }
   if (state->delay_response_ms_ != 0) {
     // Will delay the write of the response by the specified time.
     // This can be used to test the flow where there are other
@@ -635,7 +661,7 @@ ModelStreamInferHandler::Finish(InferHandler::State* state)
     state->context_->responder_->Finish(
         state->context_->finish_ok_ ? ::grpc::Status::OK
                                     : ::grpc::Status::CANCELLED,
-        state);
+        state->StreamTag());
   } else if (state->IsAsyncNotifyState()) {
     // Should only mark the state complete as the state has been sent
     // to AsyncNotifyWhenDone() tag and the completion event should take
@@ -659,24 +685,17 @@ ModelStreamInferHandler::StreamInferResponseComplete(
       static_cast<ResponseReleasePayload*>(userp));
   auto state = response_release_payload->state_;
 
-  // In triton_grpc_error mode, WriteGRPCErrorResponse closes the stream on
-  // the first error and sets grpc_stream_closed_. The backend may still send
-  // subsequent responses or the FINAL flag — safely discard them here.
-  // This flag is checked instead of state->context_ to avoid a race with
-  // the CQ thread that may release the state (setting context_ to nullptr)
-  // concurrently.
-  if (response_release_payload->triton_grpc_error_ &&
-      response_release_payload->grpc_stream_closed_.load()) {
-    LOG_VERBOSE(1)
-        << "ModelStreamInferHandler::StreamInferResponseComplete, "
-        << "skipping callback after stream closed (triton_grpc_error mode)";
+  // Backend ownership keeps this state valid, even for sibling requests
+  // after the shared stream closes. Defer payload destruction past locks.
+  std::unique_ptr<ResponseReleasePayload> final_payload;
+  if (state->context_->stream_closed_) {
     if (iresponse != nullptr) {
       LOG_TRITONSERVER_ERROR(
           TRITONSERVER_InferenceResponseDelete(iresponse),
           "deleting GRPC inference response");
     }
     if (flags & TRITONSERVER_RESPONSE_COMPLETE_FINAL) {
-      delete response_release_payload;
+      final_payload.reset(response_release_payload);
     }
     return;
   }
@@ -708,28 +727,13 @@ ModelStreamInferHandler::StreamInferResponseComplete(
     state->context_->EraseInflightState(state);
   }
 
-  if (state->IsGrpcContextCancelled()) {
-    std::lock_guard<std::recursive_mutex> lock(state->step_mtx_);
-    // Clean-up the received response object.
+  if (state->context_->stream_closed_) {
     LOG_TRITONSERVER_ERROR(
         TRITONSERVER_InferenceResponseDelete(iresponse),
         "deleting GRPC inference response");
-
-    LOG_VERBOSE(1) << "ModelStreamInferHandler::StreamInferResponseComplete, "
-                   << state->unique_id_
-                   << ", skipping response generation as grpc transaction was "
-                      "cancelled... ";
-
-    // If this was the final callback for the state
-    // then cycle through the completion queue so
-    // that state object can be released.
     if (is_complete) {
-      state->step_ = Steps::CANCELLED;
-      state->context_->PutTaskBackToQueue(state);
-      delete response_release_payload;
+      final_payload.reset(response_release_payload);
     }
-
-    state->complete_ = is_complete;
     return;
   }
 
@@ -769,18 +773,13 @@ ModelStreamInferHandler::StreamInferResponseComplete(
         LOG_VERBOSE(1) << "GRPC streaming error detected with status: "
                        << status.error_code() << "Closing stream connection."
                        << std::endl;
-        // Mark the stream as closed BEFORE calling WriteGRPCErrorResponse,
-        // which triggers Finish() and eventual state release. Subsequent
-        // callbacks from the backend will see this flag and bail out
-        // without touching the (potentially released) state.
-        response_release_payload->grpc_stream_closed_.store(true);
         state->context_->WriteGRPCErrorResponse(state);
         TRITONSERVER_ErrorDelete(err);
         LOG_TRITONSERVER_ERROR(
             TRITONSERVER_InferenceResponseDelete(iresponse),
             "deleting GRPC inference response");
         if (flags & TRITONSERVER_RESPONSE_COMPLETE_FINAL) {
-          delete response_release_payload;
+          final_payload.reset(response_release_payload);
         }
         return;
       }
@@ -804,7 +803,10 @@ ModelStreamInferHandler::StreamInferResponseComplete(
   const bool create_empty_response = (empty_final && enable_empty_final);
   if (create_empty_response) {
     // Assume decoupled here based on prior checks.
-    state->response_queue_->AllocateResponse();
+    if (!state->response_queue_->AllocateResponse()) {
+      final_payload.reset(response_release_payload);
+      return;
+    }
     response = state->response_queue_->GetLastAllocatedResponse();
     if (response) {
       LOG_VERBOSE(1) << "[request id: " << log_request_id << "] "
@@ -845,32 +847,15 @@ ModelStreamInferHandler::StreamInferResponseComplete(
     }
   }
 
-  if (state->IsGrpcContextCancelled()) {
-    // Need to hold lock because the handler thread processing context
-    // cancellation might have cancelled or marked the state for cancellation.
-    std::lock_guard<std::recursive_mutex> lock(state->step_mtx_);
-
-    LOG_VERBOSE(1)
-        << "ModelStreamInferHandler::StreamInferResponseComplete, "
-        << state->unique_id_
-        << ", skipping writing response because of transaction was cancelled";
-
-    // If this was the final callback for the state
-    // then cycle through the completion queue so
-    // that state object can be released.
+  std::lock_guard<std::recursive_mutex> publish_lock(state->context_->mu_);
+  if (state->context_->stream_closed_) {
     if (is_complete) {
-      state->step_ = Steps::CANCELLED;
-      state->context_->PutTaskBackToQueue(state);
-      delete response_release_payload;
+      final_payload.reset(response_release_payload);
     }
-
-    state->complete_ = is_complete;
     return;
   }
-
   if (state->is_decoupled_) {
     InferHandler::State* writing_state = nullptr;
-    std::lock_guard<std::recursive_mutex> lk1(state->context_->mu_);
     {
       std::lock_guard<std::recursive_mutex> lk2(state->step_mtx_);
       bool has_prev_ready_response = state->response_queue_->HasReadyResponse();
@@ -908,7 +893,7 @@ ModelStreamInferHandler::StreamInferResponseComplete(
   }
 
   if (is_complete) {
-    delete response_release_payload;
+    final_payload.reset(response_release_payload);
   }
 }
 

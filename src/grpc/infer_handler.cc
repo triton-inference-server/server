@@ -26,6 +26,9 @@
 
 #include "infer_handler.h"
 
+#include <algorithm>
+#include <array>
+
 #ifndef NDEBUG
 uint64_t
 NextUniqueId()
@@ -210,7 +213,29 @@ SetInferenceRequestMetadata(
       inference_request, request.id().c_str()));
 
   uint32_t flags = 0;
-  for (auto param : request.parameters()) {
+  // Protobuf map iteration is salted with its table address. Never expose that
+  // order through first-error selection (or through colliding C-string keys).
+  // Keep the common small-parameter case off the heap and avoid copying values.
+  using Parameter =
+      google::protobuf::Map<std::string, inference::InferParameter>::value_type;
+  std::array<const Parameter*, 8> local_parameters;
+  std::vector<const Parameter*> large_parameters;
+  auto ordered = local_parameters.data();
+  const auto parameter_count = request.parameters().size();
+  if (parameter_count > local_parameters.size()) {
+    large_parameters.resize(parameter_count);
+    ordered = large_parameters.data();
+  }
+  size_t parameter_index = 0;
+  for (const auto& param : request.parameters()) {
+    ordered[parameter_index++] = &param;
+  }
+  std::sort(
+      ordered, ordered + parameter_count,
+      [](const auto* lhs, const auto* rhs) { return lhs->first < rhs->first; });
+  for (parameter_index = 0; parameter_index < parameter_count;
+       ++parameter_index) {
+    const auto& param = *ordered[parameter_index];
     if (param.first.compare("sequence_id") == 0) {
       const auto& infer_param = param.second;
       if (infer_param.parameter_choice_case() ==

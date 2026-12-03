@@ -53,6 +53,47 @@ def callback(user_data, result, error):
 
 
 class GrpcTest(unittest.TestCase):
+    def test_parameter_validation_order(self):
+        """Invalid-parameter selection must not disclose protobuf map ordering."""
+        expected = (
+            "invalid value type for 'a-invalid' parameter, expected "
+            "int64_param, bool_param, or string_param."
+        )
+        # Exercise inline and heap sorting, insertion permutations, fresh maps,
+        # and reuse of consecutive states on the same stream.
+        with grpc.insecure_channel("localhost:8001") as channel:
+            stub = service_pb2_grpc.GRPCInferenceServiceStub(channel)
+            for count in (2, 8, 9, 33):
+                requests = []
+                for trial in range(16):
+                    names = ["a-invalid"] + [
+                        f"z-invalid-{i:02d}" for i in range(count - 1)
+                    ]
+                    offset = trial % count
+                    names = names[offset:] + names[:offset]
+                    if trial % 2:
+                        names.reverse()
+                    request = service_pb2.ModelInferRequest(
+                        model_name="simple", id=f"{count}-{trial}"
+                    )
+                    for name in names:
+                        request.parameters[name].uint64_param = 1
+                    requests.append(request)
+                    with self.assertRaises(grpc.RpcError) as cm:
+                        stub.ModelInfer(request, timeout=10)
+                    self.assertEqual(
+                        cm.exception.code(), grpc.StatusCode.INVALID_ARGUMENT
+                    )
+                    self.assertEqual(cm.exception.details(), expected)
+                responses = list(stub.ModelStreamInfer(iter(requests), timeout=10))
+                self.assertEqual(len(responses), len(requests))
+                for request, response in zip(requests, responses):
+                    self.assertEqual(response.infer_response.id, request.id)
+                    self.assertEqual(response.error_message, expected)
+            self.assertTrue(
+                stub.ServerLive(service_pb2.ServerLiveRequest(), timeout=10).live
+            )
+
     def test_duplicate_output_names_rejected(self):
         """Test that duplicate output names in a gRPC infer request are rejected."""
         client = grpcclient.InferenceServerClient(url="localhost:8001")

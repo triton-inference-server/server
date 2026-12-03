@@ -33,11 +33,12 @@ import triton_python_backend_utils as pb_utils
 
 class TritonPythonModel:
     """
-    Decoupled model that always sends an error.
+    Decoupled model for stream errors and delayed sibling responses.
     MODE input:
     "MODE_ERROR_ONLY" (error response without FINAL flag),
     "MODE_ERROR_FINAL" (error response with FINAL flag),
-    "MODE_ERROR_WITH_DELAYED_FINAL" (error response then delayed FINAL response).
+    "MODE_ERROR_WITH_DELAYED_FINAL" (error response then delayed FINAL response),
+    "MODE_DELAYED_RESPONSE" (normal response followed by a delayed final response).
     Used to test gRPC server error handling behavior (e.g. triton_grpc_error stream closure and subsequent responses handling).
     """
 
@@ -71,6 +72,20 @@ class TritonPythonModel:
         response = pb_utils.InferenceResponse(output_tensors=[out_tensor])
         response_sender.send(response)
 
+        # Exercise a sibling request allocating another response after another
+        # request has already closed their shared gRPC stream.
+        if mode == "MODE_DELAYED_RESPONSE":
+            try:
+                time.sleep(0.5)
+                response_sender.send(
+                    pb_utils.InferenceResponse(output_tensors=[out_tensor]),
+                    flags=pb_utils.TRITONSERVER_RESPONSE_COMPLETE_FINAL,
+                )
+            finally:
+                with self.inflight_thread_count_lck:
+                    self.inflight_thread_count -= 1
+            return
+
         # Send an error response next.
         error = pb_utils.TritonError("An error occurred during execution")
         response = pb_utils.InferenceResponse(error=error)
@@ -84,9 +99,10 @@ class TritonPythonModel:
         else:
             raise ValueError(f"Invalid mode: {mode}")
 
-        # Send a delayed FINAL flag.
-        if mode == "MODE_ERROR_WITH_DELAYED_FINAL":
-            time.sleep(0.5)
+        # Every sequence must eventually release the response factory with FINAL.
+        if mode in ("MODE_ERROR_ONLY", "MODE_ERROR_WITH_DELAYED_FINAL"):
+            if mode == "MODE_ERROR_WITH_DELAYED_FINAL":
+                time.sleep(0.5)
             response_sender.send(flags=pb_utils.TRITONSERVER_RESPONSE_COMPLETE_FINAL)
 
         with self.inflight_thread_count_lck:

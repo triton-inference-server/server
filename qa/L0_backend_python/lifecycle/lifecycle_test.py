@@ -31,6 +31,7 @@ import re
 import sys
 
 import requests
+from tritonclient.utils import InferenceServerException
 
 sys.path.append("../../common")
 
@@ -347,6 +348,57 @@ class LifecycleTest(unittest.TestCase):
             True,
             "This should always pass as cancellation should succeed without any exception",
         )
+
+    def test_triton_grpc_error_sibling_delayed_response(self):
+        """An error in one request must not retire a sibling's allocator data."""
+        inputs = [
+            grpcclient.InferInput("IN", [2], "FP32"),
+            grpcclient.InferInput("MODE", [1], "BYTES"),
+        ]
+        data = np.array([1.0, 2.0], dtype=np.float32)
+        inputs[0].set_data_from_numpy(data)
+        for trial in range(8):
+            with grpcclient.InferenceServerClient(
+                f"{_tritonserver_ipaddr}:8001"
+            ) as client:
+                user_data = UserData()
+                client.start_stream(
+                    callback=partial(callback, user_data),
+                    headers={"triton_grpc_error": "true"},
+                    stream_timeout=10,
+                )
+                inputs[1].set_data_from_numpy(
+                    np.array([b"MODE_DELAYED_RESPONSE"], dtype=object)
+                )
+                client.async_stream_infer(
+                    model_name="decoupled_grpc_error",
+                    inputs=inputs,
+                    request_id=f"delayed-{trial}",
+                )
+                # This response proves that the sibling is already executing;
+                # its next response allocation is delayed in the backend.
+                ready = user_data._completed_requests.get(timeout=10)
+                self.assertNotIsInstance(ready, InferenceServerException)
+                np.testing.assert_array_equal(ready.as_numpy("OUT"), data)
+                inputs[1].set_data_from_numpy(
+                    np.array([b"MODE_ERROR_FINAL"], dtype=object)
+                )
+                client.async_stream_infer(
+                    model_name="decoupled_grpc_error",
+                    inputs=inputs,
+                    request_id=f"error-{trial}",
+                )
+                while True:
+                    result = user_data._completed_requests.get(timeout=10)
+                    if isinstance(result, InferenceServerException):
+                        self.assertEqual(result.status(), "StatusCode.INTERNAL")
+                        break
+                client.stop_stream()
+        # Let the last late response reach the closed frontend before checking
+        # liveness. Earlier trials also exercise state reuse on subsequent RPCs.
+        time.sleep(1)
+        with grpcclient.InferenceServerClient(f"{_tritonserver_ipaddr}:8001") as client:
+            self.assertTrue(client.is_server_live())
 
     # Regression test for a segfault when a decoupled model sends an error
     # response followed by a delayed FINAL flag with "triton_grpc_error" enabled.

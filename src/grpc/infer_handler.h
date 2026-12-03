@@ -34,6 +34,7 @@
 #include <regex>
 #include <shared_mutex>
 #include <thread>
+#include <type_traits>
 
 #include "../tracer.h"
 #include "grpc_handler.h"
@@ -96,6 +97,9 @@ struct RequestReleasePayload final {
       const std::shared_ptr<TRITONSERVER_InferenceRequest>& inference_request)
       : inference_request_(inference_request){};
 
+  // Declared before inference_request_ so the stream state is released last.
+  std::unique_ptr<void, void (*)(void*)> stream_lifetime_{nullptr, nullptr};
+
  private:
   std::shared_ptr<TRITONSERVER_InferenceRequest> inference_request_ = nullptr;
 };
@@ -136,6 +140,7 @@ class ResponseQueue {
     alloc_count_ = 0;
     ready_count_ = 0;
     pop_count_ = 0;
+    closed_ = false;
 
     while (!responses_.empty()) {
       responses_.front()->Clear();
@@ -163,11 +168,15 @@ class ResponseQueue {
   }
 
   // Allocates a response at the end of the queue
-  void AllocateResponse()
+  bool AllocateResponse()
   {
     std::unique_lock<std::mutex> lock(mtx_);
-    cv_.wait(
-        lock, [this] { return responses_.size() < max_response_queue_size_; });
+    cv_.wait(lock, [this] {
+      return closed_ || responses_.size() < max_response_queue_size_;
+    });
+    if (closed_) {
+      return false;
+    }
     alloc_count_++;
 
     // Use a response from the reusable pool if available
@@ -177,6 +186,14 @@ class ResponseQueue {
     } else {
       responses_.push_back(new ResponseType());
     }
+    return true;
+  }
+
+  void Close()
+  {
+    std::lock_guard<std::mutex> lock(mtx_);
+    closed_ = true;
+    cv_.notify_all();
   }
 
   // Gets the last allocated response
@@ -185,7 +202,11 @@ class ResponseQueue {
     std::lock_guard<std::mutex> lock(mtx_);
 
     // Ensure that the requested response has been allocated
-    if ((responses_.size() + pop_count_) < alloc_count_) {
+    if (closed_) {
+      return nullptr;
+    }
+    if (responses_.empty() ||
+        ((responses_.size() + pop_count_) < alloc_count_)) {
       LOG_ERROR
           << "[INTERNAL] Attempting to access the response not yet allocated";
       return nullptr;
@@ -294,6 +315,7 @@ class ResponseQueue {
   std::condition_variable cv_;
   size_t max_response_queue_size_;
   std::mutex mtx_;
+  bool closed_{false};
 
   // Three counters are used to track and manage responses in the queue
   uint32_t alloc_count_;  // Number of allocated responses
@@ -711,6 +733,21 @@ class InferHandlerState {
   using InferHandlerStateType =
       InferHandlerState<ServerResponderType, RequestType, ResponseType>;
 
+  // Only streaming uses these owners: state machine, actual CQ operations,
+  // and backend callbacks. Closing the stream releases only the first owner.
+  InferHandlerStateType* StreamTag()
+  {
+    stream_references_.fetch_add(1, std::memory_order_relaxed);
+    return this;
+  }
+
+  void StreamUnref()
+  {
+    if (stream_references_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      stream_release_(stream_handler_, this);
+    }
+  }
+
   // State that is shared across all state objects that make up a GRPC
   // transaction (e.g. a stream).
   struct Context {
@@ -734,6 +771,10 @@ class InferHandlerState {
     {
       notify_state_ = std::unique_ptr<InferHandlerStateType>(
           new InferHandlerStateType(Steps::WAITING_NOTIFICATION, state));
+      if constexpr (std::is_same_v<
+                        ResponseType, inference::ModelStreamInferResponse>) {
+        state->StreamTag();
+      }
       ctx_->AsyncNotifyWhenDone(notify_state_.get());
     }
 
@@ -790,6 +831,32 @@ class InferHandlerState {
       return false;
     }
 
+    void CloseStream()
+    {
+      std::lock_guard<std::recursive_mutex> lock(mu_);
+      if (step_ == Steps::FINISH) {
+        return;
+      }
+      stream_closed_ = true;
+      step_ = Steps::FINISH;
+      std::queue<InferHandlerStateType*>().swap(states_);
+      std::queue<InferHandlerStateType*>().swap(ready_to_write_states_);
+      while (!all_states_.empty()) {
+        auto state = *all_states_.begin();
+        state->response_queue_->Close();
+        if (inflight_states_.count(state) && state->inference_request_) {
+          LOG_TRITONSERVER_ERROR(
+              TRITONSERVER_InferenceRequestCancel(
+                  state->inference_request_.get()),
+              "cancelling closed gRPC stream request");
+        }
+        EraseState(state);
+        if (!state->stream_retired_.exchange(true)) {
+          state->StreamUnref();
+        }
+      }
+    }
+
     // Extracts headers from GRPC request and updates state
     void ExtractStateFromHeaders(InferHandlerStateType* state)
     {
@@ -813,11 +880,23 @@ class InferHandlerState {
       std::lock_guard<std::recursive_mutex> lock(state->context_->mu_);
       // Check if Error not responded previously
       // Avoid closing connection twice on multiple errors from core
-      if (!state->context_->gRPCErrorTracker_->GRPCErrorEncountered()) {
-        state->step_ = Steps::COMPLETE;
-        state->context_->responder_->Finish(state->status_, state);
-        // Mark error for this stream
-        state->context_->gRPCErrorTracker_->MarkGRPCErrorEncountered();
+      if (!stream_closed_.exchange(true)) {
+        gRPCErrorTracker_->MarkGRPCErrorEncountered();
+        stream_error_state_ = state->StreamTag();
+        FinishStreamError(true);
+      }
+    }
+
+    // Finish cannot overlap an outstanding Write. Its CQ event retries this.
+    void FinishStreamError(bool rpc_ok)
+    {
+      if ((stream_error_state_ != nullptr) && !ongoing_write_) {
+        auto state = stream_error_state_;
+        stream_error_state_ = nullptr;
+        if (rpc_ok && !ReceivedNotification()) {
+          responder_->Finish(state->status_, state->StreamTag());
+        }
+        state->StreamUnref();
       }
     }
 
@@ -978,8 +1057,9 @@ class InferHandlerState {
           std::make_pair("GRPC_SEND_START", TraceManager::CaptureTimestamp()));
 #endif  // TRITON_ENABLE_TRACING
       state->step_ = Steps::WRITTEN;
+      stream_writing_state_ = state;
       ResponseType* response = state->response_queue_->GetCurrentResponse();
-      responder_->Write(*response, state);
+      responder_->Write(*response, state->StreamTag());
 
       // Clear the response after writing
       response->mutable_infer_response()->Clear();
@@ -998,7 +1078,10 @@ class InferHandlerState {
       // The alarm object will add a new task to the back of the
       // completion queue when it expires or when it’s cancelled.
       state->alarm_.Set(
-          cq_, gpr_now(gpr_clock_type::GPR_CLOCK_REALTIME), state);
+          cq_, gpr_now(gpr_clock_type::GPR_CLOCK_REALTIME),
+          std::is_same_v<ResponseType, inference::ModelStreamInferResponse>
+              ? state->StreamTag()
+              : state);
     }
 
     // Check the state at the front of the queue and write it if
@@ -1011,7 +1094,7 @@ class InferHandlerState {
         InferHandlerStateType* required_state)
     {
       std::lock_guard<std::recursive_mutex> lock(mu_);
-      if (states_.empty()) {
+      if (stream_closed_ || states_.empty()) {
         return nullptr;
       }
 
@@ -1031,8 +1114,10 @@ class InferHandlerState {
 
       state->step_ = Steps::WRITTEN;
       state->context_->ongoing_write_ = true;
+      stream_writing_state_ = state;
       // Non decoupled writes use only one response
-      responder_->Write(*state->response_queue_->GetResponseAt(0), state);
+      responder_->Write(
+          *state->response_queue_->GetResponseAt(0), state->StreamTag());
 
       return state;
     }
@@ -1105,6 +1190,9 @@ class InferHandlerState {
 
     // True if there is an ongoing write to the grpc stream
     std::atomic<bool> ongoing_write_;
+    std::atomic<bool> stream_closed_{false};
+    InferHandlerStateType* stream_writing_state_{nullptr};
+    InferHandlerStateType* stream_error_state_{nullptr};
 
     // The state object that is sent to grpc async notification
     // for tracking the gRPC stream.
@@ -1287,6 +1375,10 @@ class InferHandlerState {
   // Tracks whether this state object has been wrapped and send to
   // AsyncNotifyWhenDone() function as a tag.
   bool async_notify_state_;
+  std::atomic<uint32_t> stream_references_{1};
+  std::atomic<bool> stream_retired_{false};
+  void* stream_handler_{nullptr};
+  void (*stream_release_)(void*, InferHandlerStateType*){nullptr};
 };
 
 
@@ -1349,6 +1441,17 @@ class InferHandler : public HandlerBase {
           tritonserver, max_response_queue_size_, context, start_step);
     }
 
+    if constexpr (std::is_same_v<
+                      ResponseType, inference::ModelStreamInferResponse>) {
+      stream_live_states_++;
+      state->stream_references_ = 1;
+      state->stream_retired_ = false;
+      state->stream_handler_ = this;
+      state->stream_release_ = [](void* handler, State* state) {
+        static_cast<InferHandler*>(handler)->StateRelease(state);
+      };
+    }
+
     if (start_step == Steps::START) {
       // Need to be called to receive an asynchronous notification
       // when the transaction is cancelled.
@@ -1366,31 +1469,38 @@ class InferHandler : public HandlerBase {
   {
     LOG_VERBOSE(2) << "StateRelease, " << state->unique_id_ << " Step "
                    << state->step_;
+    bool pooled = false;
     if (max_state_bucket_count_ > 0) {
       std::lock_guard<std::mutex> lock(alloc_mu_);
 
       if (state_bucket_.size() < max_state_bucket_count_) {
         state->Release();
         state_bucket_.push_back(state);
-        DecrementConnectionCount();
-        return;
+        pooled = true;
       }
     }
 
-    delete state;
+    if (!pooled) {
+      delete state;
+    }
     DecrementConnectionCount();
+    if constexpr (std::is_same_v<
+                      ResponseType, inference::ModelStreamInferResponse>) {
+      std::lock_guard<std::mutex> lock(stream_lifetime_mu_);
+      if (--stream_live_states_ == 0) {
+        stream_lifetime_cv_.notify_all();
+      }
+    }
   }
 
   // Simple structure that carries the payload needed for
   // response release callback.
   struct ResponseReleasePayload final {
+    std::unique_ptr<void, void (*)(void*)> stream_lifetime_{nullptr, nullptr};
     State* state_;
     std::vector<std::shared_ptr<const SharedMemoryManager::SharedMemoryInfo>>
         shm_regions_info_;
     std::shared_ptr<SharedMemoryManager> shm_manager_;
-    // For triton_grpc_error mode
-    const bool triton_grpc_error_;
-    std::atomic<bool> grpc_stream_closed_{false};
 
     ResponseReleasePayload(
         State* state,
@@ -1399,9 +1509,7 @@ class InferHandler : public HandlerBase {
             shm_regions_info,
         const std::shared_ptr<SharedMemoryManager>& shm_manager)
         : state_(state), shm_regions_info_(std::move(shm_regions_info)),
-          shm_manager_(shm_manager),
-          triton_grpc_error_(
-              state->context_->gRPCErrorTracker_->triton_grpc_error_)
+          shm_manager_(shm_manager)
     {
     }
 
@@ -1453,6 +1561,9 @@ class InferHandler : public HandlerBase {
   // of creating a state for every new request.
   const size_t max_state_bucket_count_;
   std::vector<State*> state_bucket_;
+  std::atomic<size_t> stream_live_states_{0};
+  std::mutex stream_lifetime_mu_;
+  std::condition_variable stream_lifetime_cv_;
 
   const size_t max_response_queue_size_;
   std::pair<std::string, std::string> restricted_kv_;
@@ -1552,12 +1663,30 @@ InferHandler<
         }
       }
 
+      std::unique_ptr<State, void (*)(State*)> stream_event(
+          nullptr, [](State* state) { state->StreamUnref(); });
+      if constexpr (std::is_same_v<
+                        ResponseType, inference::ModelStreamInferResponse>) {
+        stream_event.reset(state);
+        if (!is_notification && !ok && (state->step_ == Steps::START)) {
+          // Unmatched accepts never receive AsyncNotifyWhenDone.
+          state->StreamUnref();
+        }
+      }
       LOG_VERBOSE(2) << "Grpc::CQ::Next() "
                      << state->context_->DebugString(state);
       if (!Process(state, ok, is_notification)) {
         LOG_VERBOSE(1) << "Done for " << Name() << ", " << state->unique_id_;
-        state->context_->EraseState(state);
-        StateRelease(state);
+        if constexpr (std::is_same_v<
+                          ResponseType, inference::ModelStreamInferResponse>) {
+          if (!state->stream_retired_.exchange(true)) {
+            state->context_->EraseState(state);
+            state->StreamUnref();
+          }
+        } else {
+          state->context_->EraseState(state);
+          StateRelease(state);
+        }
       } else {
         // In non-streaming infer mode which has multiple request handlers,
         // there is no guarantee state->context_ is valid beyond this line.
@@ -1580,6 +1709,11 @@ InferHandler<
 {
   if (thread_->joinable()) {
     thread_->join();
+  }
+  if constexpr (std::is_same_v<
+                    ResponseType, inference::ModelStreamInferResponse>) {
+    std::unique_lock<std::mutex> lock(stream_lifetime_mu_);
+    stream_lifetime_cv_.wait(lock, [this] { return stream_live_states_ == 0; });
   }
 
   LOG_VERBOSE(1) << "Thread exited for " << Name();
