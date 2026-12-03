@@ -62,6 +62,14 @@ requires reproducing the preprocessor's work. An external warmup request can
 exercise both models, but a deployment then needs its own traffic gate between
 Triton's readiness signal and the completion of that request.
 
+In that deployment, a Kubernetes readiness probe uses a marker written by the
+application after warmup. The operator reported that the cumulative duration
+metric can meet their threshold even when request latency is still changing,
+and that their script does not verify every response. They have seen no case
+where all representative requests succeeded and further warmup was necessary.
+This proposal uses successful completion of the configured samples as the
+readiness condition. [Deployment details from the operator](https://github.com/triton-inference-server/server/issues/6877#issuecomment-7339836814).
+
 ## Proposal
 
 During model creation, after configuring the ensemble scheduler, resolve and
