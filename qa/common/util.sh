@@ -526,6 +526,27 @@ remove_array_outliers() {
     arr=("${arr[@]:$start_index:$end_index}")
 }
 
+# Install the torch build used by the Python backend and DLPack tests.
+# $1 selects the build: "cpu", "cuda", or empty for the platform default.
+# torch 2.3.1 has no wheels for Python 3.13+ (Ubuntu 26.04 ships 3.14), so
+# newer Pythons get 2.14.1 and CUDA 13 instead of CUDA 11.8.
+function install_test_torch() {
+    local variant=${1:-}
+    if python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
+        case "$variant" in
+            cpu) pip3 install torch==2.14.1 --index-url https://download.pytorch.org/whl/cpu ;;
+            cuda) pip3 install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu130 ;;
+            *) pip3 install torch==2.14.1 ;;
+        esac
+    else
+        case "$variant" in
+            cpu) pip3 install torch==2.3.1+cpu -f https://download.pytorch.org/whl/torch_stable.html ;;
+            cuda) pip3 install torch==2.3.1+cu118 -f https://download.pytorch.org/whl/torch_stable.html ;;
+            *) pip3 install torch==2.3.1 -f https://download.pytorch.org/whl/torch_stable.html ;;
+        esac
+    fi
+}
+
 function setup_virtualenv() {
     # Create and activate virtual environment
     if [[ -v MSYSTEM ]]; then
