@@ -75,7 +75,7 @@ import requests
 
 DEFAULT_TRITON_VERSION_MAP = {
     "release_version": "2.77.0dev",
-    "triton_container_version": "26.12dev",
+    "triton_container_version": "27.01dev",
     "upstream_container_version": "26.11",
     "cuda_dl_base_version": "26.11-cuda13.5",
     "ort_version": "1.31.1",
