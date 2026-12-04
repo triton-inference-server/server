@@ -79,8 +79,8 @@ DEFAULT_TRITON_VERSION_MAP = {
     "upstream_container_version": "26.11",
     "cuda_dl_base_version": "26.11-cuda13.5",
     "ort_version": "1.31.1",
-    "ort_openvino_version": "2026.4.1",
-    "standalone_openvino_version": "2026.4.1",
+    "ort_openvino_version": "2026.5.0",
+    "standalone_openvino_version": "2026.5.0",
     "dcgm_version": "4.8.0-1",
 }
 
