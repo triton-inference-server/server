@@ -155,9 +155,9 @@ export BATCH
 
 if [[ $BACKENDS == *"python_dlpack"* ]]; then
     if [[ "aarch64" != $(uname -m) ]] ; then
-        pip3 install torch==2.3.1+cpu -f https://download.pytorch.org/whl/torch_stable.html
+        install_test_torch cpu
     else
-        pip3 install torch==2.3.1 -f https://download.pytorch.org/whl/torch_stable.html
+        install_test_torch
     fi
 fi
 
@@ -394,9 +394,9 @@ if [ "$TEST_VALGRIND" -eq 1 ]; then
   # share EXPECTED_NUM_TESTS with the first loop (51, or the GitLab pin).
   EXPECTED_NUM_VALGRIND_BACKEND_TESTS=${EXPECTED_NUM_VALGRIND_BACKEND_TESTS:="41"}
   if [[ "aarch64" != $(uname -m) ]] ; then
-      pip3 install torch==2.3.1+cpu -f https://download.pytorch.org/whl/torch_stable.html
+      install_test_torch cpu
   else
-      pip3 install torch==2.3.1 -f https://download.pytorch.org/whl/torch_stable.html
+      install_test_torch
   fi
 
   for BACKENDS in $TESTING_BACKENDS; do

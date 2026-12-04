@@ -38,7 +38,7 @@ RET=0
 rm -fr *.log ./models
 
 pip3 uninstall -y torch
-pip3 install torch==2.3.1+cu118 -f https://download.pytorch.org/whl/torch_stable.html
+install_test_torch cuda
 
 # IOTest.test_ensemble_io
 TRIALS="default decoupled"

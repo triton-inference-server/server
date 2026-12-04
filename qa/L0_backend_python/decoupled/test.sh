@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2022-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -32,16 +32,16 @@ TEST_RESULT_FILE='test_results.txt'
 SERVER_ARGS="--model-repository=${MODELDIR}/decoupled/models --backend-directory=${BACKEND_DIR} --log-verbose=1"
 SERVER_LOG="./decoupled_server.log"
 
+RET=0
+source ../../common/util.sh
+
 pip3 uninstall -y torch
 # FIXME: Until Windows supports GPU tensors, only test CPU scenarios
 if [[ ${TEST_WINDOWS} == 1 ]]; then
-  pip3 install torch==2.3.1 -f https://download.pytorch.org/whl/torch_stable.html
+  install_test_torch
 else
-  pip3 install torch==2.3.1+cu118 -f https://download.pytorch.org/whl/torch_stable.html
+  install_test_torch cuda
 fi
-
-RET=0
-source ../../common/util.sh
 
 rm -fr *.log
 mkdir -p models/identity_fp32/1/

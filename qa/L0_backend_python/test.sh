@@ -161,10 +161,10 @@ cp ../python_models/dlpack_identity/config.pbtxt ./models/dlpack_identity
 
 
 if [ "$TEST_JETSON" == "0" ] && [[ ${TEST_WINDOWS} == 0 ]]; then
-  pip3 install torch==2.3.1+cpu -f https://download.pytorch.org/whl/torch_stable.html
+  install_test_torch cpu
 else
   # GPU tensor tests are disabled on jetson
-  pip3 install torch==2.3.1 -f https://download.pytorch.org/whl/torch_stable.html
+  install_test_torch
 fi
 
 pip3 install pytest requests virtualenv
