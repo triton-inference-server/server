@@ -74,10 +74,10 @@ import requests
 #
 
 DEFAULT_TRITON_VERSION_MAP = {
-    "release_version": "2.76.0dev",
-    "triton_container_version": "26.12dev",
-    "upstream_container_version": "26.11",
-    "cuda_dl_base_version": "26.11-cuda13.5",
+    "release_version": "2.76.0",
+    "triton_container_version": "26.12",
+    "upstream_container_version": "26.12",
+    "cuda_dl_base_version": "26.12-cuda13.5",
     "ort_version": "1.31.1",
     "ort_openvino_version": "2026.5.0",
     "standalone_openvino_version": "2026.5.0",
@@ -198,7 +198,7 @@ def default_build_container_image():
     container and need the CUDA toolchain even when Triton itself is being
     built CPU-only.
     """
-    return "nvcr.io/nvidia/cuda-dl-base:{}-devel-ubuntu24.04".format(
+    return "nvcr.io/nvidia/cuda-dl-base:{}-devel-ubuntu26.04".format(
         FLAGS.cuda_dl_base_version
     )
 
@@ -1687,7 +1687,7 @@ def create_build_dockerfiles(
     elif FLAGS.enable_gpu:
         base_image = default_build_container_image()
     else:
-        base_image = "ubuntu:24.04"
+        base_image = "ubuntu:26.04"
 
     # Unless --image=inference is given, the runtime image is the build image.
     # The cuda-dl-base inference-runtime image lacks libnvinfer-bin, so
