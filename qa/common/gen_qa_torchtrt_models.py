@@ -69,6 +69,11 @@ def create_resnet50_torchtrt(models_dir, max_batch):
             )
         ],
         enabled_precisions={torch.float},
+        # The C++ runtime puts the engines behind torch.ops.tensorrt ops, which
+        # TorchScript can trace and the PyTorch backend can load. Set it
+        # explicitly so a missing C++ runtime fails here instead of falling
+        # back to the untraceable Python runtime.
+        use_python_runtime=False,
     )
 
     model_name = "resnet50_libtorch"
@@ -81,14 +86,11 @@ def create_resnet50_torchtrt(models_dir, max_batch):
     except OSError:
         pass  # ignore existing dir
 
-    # The PyTorch backend loads TorchScript, so export the compiled graph
-    # module as a TorchScript archive.
-    torch_tensorrt.save(
-        trt_gm,
-        model_version_dir + "/model.pt",
-        output_format="torchscript",
-        inputs=[example_input],
-    )
+    # The PyTorch backend loads TorchScript, but torch_tensorrt.save() no longer
+    # offers output_format="torchscript". Trace and save it directly, which is
+    # what that option did.
+    trt_ts = torch.jit.trace(trt_gm, example_input)
+    torch.jit.save(trt_ts, model_version_dir + "/model.pt")
 
 
 def create_resnet50_torchtrt_modelconfig(models_dir, max_batch):
