@@ -50,10 +50,12 @@ def create_resnet50_torchtrt(models_dir, max_batch):
     model.eval()
     example_input = torch.rand(1, 3, 224, 224, dtype=torch.float)
 
-    resnet50_ts = torch.jit.trace(model, example_input)
-
-    trt_ts_module = torch_tensorrt.compile(
-        resnet50_ts,
+    # Compile the eager module through the dynamo frontend. Handing it a
+    # torch.jit.trace ScriptModule makes Torch-TensorRT call
+    # inspect.signature() on a pybind11 builtin, which Python 3.14 rejects.
+    trt_gm = torch_tensorrt.compile(
+        model,
+        ir="dynamo",
         inputs=[
             torch_tensorrt.Input(
                 min_shape=[1, 3, 224, 224],
@@ -75,7 +77,14 @@ def create_resnet50_torchtrt(models_dir, max_batch):
     except OSError:
         pass  # ignore existing dir
 
-    torch.jit.save(trt_ts_module, model_version_dir + "/model.pt")
+    # The PyTorch backend loads TorchScript, so export the compiled graph
+    # module as a TorchScript archive.
+    torch_tensorrt.save(
+        trt_gm,
+        model_version_dir + "/model.pt",
+        output_format="torchscript",
+        inputs=[example_input],
+    )
 
 
 def create_resnet50_torchtrt_modelconfig(models_dir, max_batch):
