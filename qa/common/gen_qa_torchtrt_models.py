@@ -51,6 +51,15 @@ def create_resnet50_torchtrt(models_dir, max_batch):
     model = torchvision.models.resnet50(pretrained=True).eval().cuda()
     example_input = torch.rand(1, 3, 224, 224, dtype=torch.float).cuda()
 
+    # torch.export traces with the opt shape and specializes any size-1
+    # dimension to a constant, so the opt batch must be at least 2 or it would
+    # contradict the dynamic min..max batch range.
+    if max_batch < 2:
+        raise ValueError(
+            "max_batch must be at least 2 for a dynamic batch, got {}".format(max_batch)
+        )
+    opt_batch = max(2, max_batch // 2)
+
     # Compile the eager module through the dynamo frontend. Handing it a
     # torch.jit.trace ScriptModule makes Torch-TensorRT call
     # inspect.signature() on a pybind11 builtin, which Python 3.14 rejects.
@@ -60,10 +69,7 @@ def create_resnet50_torchtrt(models_dir, max_batch):
         inputs=[
             torch_tensorrt.Input(
                 min_shape=[1, 3, 224, 224],
-                # torch.export traces with the opt shape and specializes any
-                # size-1 dimension to a constant, so a batch of 1 here would
-                # contradict the dynamic min..max batch range.
-                opt_shape=[max_batch // 2, 3, 224, 224],
+                opt_shape=[opt_batch, 3, 224, 224],
                 max_shape=[max_batch, 3, 224, 224],
                 dtype=torch.float,
             )
@@ -89,8 +95,25 @@ def create_resnet50_torchtrt(models_dir, max_batch):
     # The PyTorch backend loads TorchScript, but torch_tensorrt.save() no longer
     # offers output_format="torchscript". Trace and save it directly, which is
     # what that option did.
+    model_path = model_version_dir + "/model.pt"
     trt_ts = torch.jit.trace(trt_gm, example_input)
-    torch.jit.save(trt_ts, model_version_dir + "/model.pt")
+    torch.jit.save(trt_ts, model_path)
+
+    # The trace ran at batch 1. Reload the saved model and run it at both ends of
+    # the batch range, so a model that lost its dynamic batch dimension fails
+    # this job instead of a test job.
+    loaded = torch.jit.load(model_path)
+    with torch.no_grad():
+        for batch in (1, max_batch):
+            output = loaded(torch.rand(batch, 3, 224, 224, device="cuda"))
+            if isinstance(output, (list, tuple)):
+                output = output[0]
+            if tuple(output.shape) != (batch, 1000):
+                raise RuntimeError(
+                    "{} returned shape {} for batch {}, expected ({}, 1000)".format(
+                        model_path, tuple(output.shape), batch, batch
+                    )
+                )
 
 
 def create_resnet50_torchtrt_modelconfig(models_dir, max_batch):

@@ -2798,10 +2798,9 @@ if __name__ == "__main__":
 
         RESNET50_LABEL_FILE = "resnet50_labels.txt"
     if FLAGS.openvino:
-        # openvino.runtime is gone in OpenVINO 2026; ov.opset1 needs the
-        # submodule imported explicitly.
+        # openvino.runtime is gone in OpenVINO 2026; the top-level package
+        # exposes Model and opset1 directly.
         import openvino as ov
-        import openvino.opset1  # noqa: F401
 
     import test_util as tu
 

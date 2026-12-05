@@ -85,7 +85,7 @@ ONNX_OPSET=26
 OPENVINO_VERSION=2026.5.0
 UBUNTU_IMAGE=${UBUNTU_IMAGE:=ubuntu:26.04}
 # Upstream NGC containers, so they follow the upstream train, not the container
-# being built -- there is no nvcr.io/nvidia/pytorch:26.09dev-py3.
+# being built -- there is no nvcr.io/nvidia/pytorch:<train>dev-py3.
 PYTORCH_IMAGE=${PYTORCH_IMAGE:=nvcr.io/nvidia/pytorch:$NVIDIA_UPSTREAM_VERSION-py3}
 TENSORRT_IMAGE=${TENSORRT_IMAGE:=nvcr.io/nvidia/tensorrt:$NVIDIA_UPSTREAM_VERSION-py3}
 # "all" per the container toolkit's documented values: every GPU, and the
