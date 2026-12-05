@@ -500,7 +500,7 @@ if __name__ == "__main__":
                 "full": "nvcr.io/nvidia/tritonserver:{}-py3".format(
                     FLAGS.container_version
                 ),
-                "min": "nvcr.io/nvidia/cuda-dl-base:{}-inference-runtime-ubuntu24.04".format(
+                "min": "nvcr.io/nvidia/cuda-dl-base:{}-inference-runtime-ubuntu26.04".format(
                     FLAGS.cuda_dl_base_version
                 ),
             }
