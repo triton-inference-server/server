@@ -1129,7 +1129,9 @@ if __name__ == "__main__":
     ):
         import tensorrt as trt
     if FLAGS.openvino:
-        import openvino.runtime as ov
+        # openvino.runtime is gone in OpenVINO 2026; the top-level package
+        # exposes Model and opset1 directly.
+        import openvino as ov
 
     import test_util as tu
 
