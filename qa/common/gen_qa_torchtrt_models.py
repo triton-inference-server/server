@@ -60,7 +60,10 @@ def create_resnet50_torchtrt(models_dir, max_batch):
         inputs=[
             torch_tensorrt.Input(
                 min_shape=[1, 3, 224, 224],
-                opt_shape=[1, 3, 224, 224],
+                # torch.export traces with the opt shape and specializes any
+                # size-1 dimension to a constant, so a batch of 1 here would
+                # contradict the dynamic min..max batch range.
+                opt_shape=[max_batch // 2, 3, 224, 224],
                 max_shape=[max_batch, 3, 224, 224],
                 dtype=torch.float,
             )
