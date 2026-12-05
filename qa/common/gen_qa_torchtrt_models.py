@@ -46,9 +46,10 @@ except ImportError:
 
 
 def create_resnet50_torchtrt(models_dir, max_batch):
-    model = torchvision.models.resnet50(pretrained=True)
-    model.eval()
-    example_input = torch.rand(1, 3, 224, 224, dtype=torch.float)
+    # The dynamo frontend traces with inputs on the GPU, so the weights and the
+    # example input used for the TorchScript export must be there too.
+    model = torchvision.models.resnet50(pretrained=True).eval().cuda()
+    example_input = torch.rand(1, 3, 224, 224, dtype=torch.float).cuda()
 
     # Compile the eager module through the dynamo frontend. Handing it a
     # torch.jit.trace ScriptModule makes Torch-TensorRT call
