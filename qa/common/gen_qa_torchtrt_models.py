@@ -99,9 +99,16 @@ def create_resnet50_torchtrt(models_dir, max_batch):
     trt_ts = torch.jit.trace(trt_gm, example_input)
     torch.jit.save(trt_ts, model_path)
 
+    # Free the eager model and the in-memory engines first: the reload builds its
+    # own engine, and running it at max_batch on top of them can run a smaller
+    # GPU out of memory.
+    del trt_ts, trt_gm, model, example_input
+    torch.cuda.empty_cache()
+
     # The trace ran at batch 1. Reload the saved model and run it at both ends of
     # the batch range, so a model that lost its dynamic batch dimension fails
-    # this job instead of a test job.
+    # this job. This process has torch_tensorrt loaded, so it does not show that
+    # the PyTorch backend can load the model; the test jobs cover that.
     loaded = torch.jit.load(model_path)
     with torch.no_grad():
         for batch in (1, max_batch):
