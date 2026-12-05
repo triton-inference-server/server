@@ -96,8 +96,8 @@ SH_COLOR_WARNING = "\\033[33m"
 # Defaults, matching the shell driver's `${VAR:=default}` values.
 DEFAULT_ONNX_VERSION = "1.22.0"
 DEFAULT_ONNX_OPSET = "26"
-DEFAULT_OPENVINO_VERSION = "2024.5.0"
-DEFAULT_UBUNTU_IMAGE = "ubuntu:22.04"
+DEFAULT_OPENVINO_VERSION = "2026.5.0"
+DEFAULT_UBUNTU_IMAGE = "ubuntu:26.04"
 # "all" per the container toolkit's documented values, where it means every GPU
 # and is the default in the base CUDA images. "0" assumed an index that exists
 # on the docker runners and need not on a compute node.
@@ -287,6 +287,16 @@ Stage = collections.namedtuple(
 )
 
 
+# The OpenVINO and ONNX stages install into a venv: Ubuntu 23.04+ marks the
+# system Python externally managed (PEP 668), so a bare `pip3 install` fails.
+# `$PATH` is literal here and expands in the container; the venv also provides
+# the `python` the old `ln -s` created.
+VENV_SETUP = [
+    "python3 -m venv /opt/venv",
+    'export PATH="/opt/venv/bin:$PATH"',
+]
+
+
 def build_stages(ctx):
     """The four stages, with every host-side value already substituted.
 
@@ -326,12 +336,13 @@ def build_stages(ctx):
             + "        python3 \\\n"
             + "        python3-dev \\\n"
             + "        python3-pip \\\n"
+            + "        python3-venv \\\n"
             + "        wget \\\n"
             + "        gnupg2 \\\n"
             + "        software-properties-common",
-            "ln -s /usr/bin/python3 /usr/bin/python",
-            'pip3 install "numpy<=1.23.5" setuptools "ml_dtypes<=0.5.4"',
-            "pip3 install openvino=={}".format(ctx.openvino_version),
+            *VENV_SETUP,
+            'pip install setuptools "ml_dtypes<=0.5.4"',
+            "pip install openvino=={}".format(ctx.openvino_version),
         ],
         steps=[
             Generate("gen_qa_models.py", ["--openvino"], "qa_model_repository"),
@@ -360,16 +371,10 @@ def build_stages(ctx):
             "apt-get update && \\\n"
             + "        apt-get install -y --no-install-recommends build-essential"
             + " cmake libprotobuf-dev \\\n"
-            + "                protobuf-compiler python3 python3-dev python3-pip",
-            "ln -s /usr/bin/python3 /usr/bin/python",
-            # TODO: Remove the pins, DLIS-3838. Kept verbatim for parity: the
-            # protobuf cap contradicts onnx's own protobuf>=4.25.1 and is
-            # overwritten by the --upgrade below, and numpy<=1.23.5 has no
-            # cp312 wheel, so both only survive because the default image is
-            # ubuntu:22.04 with Python 3.10.
-            'pip3 install "protobuf<=3.20.1" "numpy<=1.23.5" "ml_dtypes<=0.5.4"'
-            + "  # TODO: Remove current line DLIS-3838",
-            "pip3 install --upgrade onnx=={}".format(ctx.onnx_version),
+            + "                protobuf-compiler python3 python3-dev python3-pip python3-venv",
+            *VENV_SETUP,
+            'pip install "ml_dtypes<=0.5.4"',
+            "pip install --upgrade onnx=={}".format(ctx.onnx_version),
         ],
         steps=[
             Generate("gen_qa_models.py", ["--onnx"] + opset, "qa_model_repository"),

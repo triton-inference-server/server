@@ -1281,7 +1281,10 @@ if __name__ == "__main__":
         import torch
         from torch import nn
     if FLAGS.openvino:
-        import openvino.runtime as ov
+        # openvino.runtime is gone in OpenVINO 2026; ov.opset1 needs the
+        # submodule imported explicitly.
+        import openvino as ov
+        import openvino.opset1  # noqa: F401
 
     import test_util as tu
 
