@@ -74,6 +74,7 @@ def _create_vllm_generate_request(
     lora_config: TritonLoraConfig | None,
     echo_tensor_name: str | None,
     default_max_tokens: int,
+    return_finish_reason: bool = False,
 ):
     inputs = {}
     # Exclude non-sampling parameters so they aren't passed to vLLM
@@ -173,6 +174,8 @@ def _create_vllm_generate_request(
     inputs["sampling_parameters"] = [sampling_parameters]
     inputs["return_num_input_tokens"] = np.bool_([True])
     inputs["return_num_output_tokens"] = np.bool_([True])
+    if return_finish_reason:
+        inputs["return_finish_reason"] = np.bool_([True])
     return model.create_request(inputs=inputs)
 
 
@@ -183,6 +186,7 @@ def _create_trtllm_generate_request(
     lora_config: TritonLoraConfig | None,
     echo_tensor_name: str | None,
     default_max_tokens: int,
+    return_finish_reason: bool = False,
 ):
     inputs = {}
     inputs["text_input"] = [[prompt]]
@@ -246,6 +250,8 @@ def _create_trtllm_generate_request(
 
     inputs["return_num_input_tokens"] = np.bool_([[True]])
     inputs["return_num_output_tokens"] = np.bool_([[True]])
+    if return_finish_reason:
+        inputs["return_finish_reason"] = np.bool_([[True]])
     return model.create_request(inputs=inputs)
 
 
@@ -424,6 +430,25 @@ def _get_output(response: tritonserver._api._response.InferenceResponse) -> str:
         return _to_string(tensor)
 
     return ""
+
+
+def _get_finish_reason_from_response(
+    response: tritonserver._api._response.InferenceResponse,
+) -> Optional[str]:
+    """Extracts the finish reason string from a Triton inference response, if present."""
+    if "finish_reason" not in response.outputs:
+        return None
+
+    finish_reason_tensor = response.outputs["finish_reason"]
+    if finish_reason_tensor is None:
+        return None
+
+    finish_reason = _to_string(finish_reason_tensor).strip()
+    # vLLM backend serializes unfinished streaming outputs as str(None) == "None".
+    if not finish_reason or finish_reason == "None":
+        return None
+
+    return finish_reason
 
 
 def _get_logprobs_from_response(

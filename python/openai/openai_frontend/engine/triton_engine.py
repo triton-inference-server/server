@@ -62,6 +62,7 @@ from engine.utils.triton import (
     _create_trtllm_generate_request,
     _create_vllm_embedding_request,
     _create_vllm_generate_request,
+    _get_finish_reason_from_response,
     _get_openai_chat_format_logprobs_from_vllm_response,
     _get_openai_completion_format_logprobs_from_vllm_response,
     _get_output,
@@ -138,6 +139,8 @@ class TritonModelMetadata:
     # Conversion format between OpenAI and Triton requests
     inference_request_converter: Callable
     embedding_request_converter: Callable
+    # Whether the model advertises the optional `return_finish_reason` BOOL input
+    supports_return_finish_reason: bool = False
 
 
 class TritonLLMEngine(LLMEngine):
@@ -242,6 +245,7 @@ class TritonLLMEngine(LLMEngine):
                 self._get_lora_config(model_name, lora_name),
                 metadata.echo_tensor_name,
                 self.default_max_tokens,
+                metadata.supports_return_finish_reason,
             )
         )
 
@@ -276,6 +280,7 @@ class TritonLLMEngine(LLMEngine):
         _validate_triton_responses_non_streaming(responses)
         response = responses[0]
         text = _get_output(response)
+        backend_finish_reason = self._extract_finish_reason(responses)
 
         response_message, finish_reason = self._get_chat_completion_response_message(
             request=request,
@@ -284,6 +289,7 @@ class TritonLLMEngine(LLMEngine):
             text=text,
             role=role,
             backend=metadata.backend,
+            backend_finish_reason=backend_finish_reason,
         )
 
         usage = _get_usage_from_response(
@@ -324,6 +330,7 @@ class TritonLLMEngine(LLMEngine):
         text: str,
         role: str,
         backend: str,
+        backend_finish_reason: Optional[str] = None,
     ) -> Tuple[ChatCompletionResponseMessage, ChatCompletionFinishReason]:
         response_message: ChatCompletionResponseMessage
         auto_tools_called = False
@@ -358,13 +365,56 @@ class TritonLLMEngine(LLMEngine):
                 content=text, role=role, tool_calls=None
             )
 
-        finish_reason = (
+        finish_reason = self._resolve_chat_finish_reason(
+            backend_finish_reason=backend_finish_reason,
+            auto_tools_called=auto_tools_called,
+        )
+
+        return response_message, finish_reason
+
+    @staticmethod
+    def _extract_finish_reason(
+        responses: List[tritonserver.InferenceResponse],
+    ) -> Optional[str]:
+        finish_reason = None
+        for resp in responses:
+            reason = _get_finish_reason_from_response(resp)
+            if reason is not None:
+                finish_reason = reason
+        return finish_reason
+
+    @staticmethod
+    def _resolve_completion_finish_reason(
+        backend_finish_reason: Optional[str],
+    ) -> FinishReason:
+        if backend_finish_reason is not None:
+            try:
+                return FinishReason(backend_finish_reason)
+            except ValueError:
+                pass
+        return FinishReason.stop
+
+    @staticmethod
+    def _resolve_chat_finish_reason(
+        backend_finish_reason: Optional[str],
+        auto_tools_called: bool,
+    ) -> ChatCompletionFinishReason:
+        if backend_finish_reason is not None:
+            try:
+                resolved = ChatCompletionFinishReason(backend_finish_reason)
+            except ValueError:
+                resolved = None
+            if resolved == ChatCompletionFinishReason.length:
+                return ChatCompletionFinishReason.length
+            if auto_tools_called:
+                return ChatCompletionFinishReason.tool_calls
+            if resolved is not None:
+                return resolved
+        return (
             ChatCompletionFinishReason.tool_calls
             if auto_tools_called
             else ChatCompletionFinishReason.stop
         )
-
-        return response_message, finish_reason
 
     async def completion(
         self, request: CreateCompletionRequest
@@ -383,6 +433,7 @@ class TritonLLMEngine(LLMEngine):
                 self._get_lora_config(model_name, lora_name),
                 metadata.echo_tensor_name,
                 self.default_max_tokens,
+                metadata.supports_return_finish_reason,
             )
         )
 
@@ -402,6 +453,7 @@ class TritonLLMEngine(LLMEngine):
         _validate_triton_responses_non_streaming(responses)
         response = responses[0]
         text = _get_output(response)
+        backend_finish_reason = self._extract_finish_reason(responses)
 
         usage = _get_usage_from_response(
             response, metadata.backend, RequestKind.GENERATION
@@ -415,7 +467,7 @@ class TritonLLMEngine(LLMEngine):
             )
 
         choice = Choice(
-            finish_reason=FinishReason.stop,
+            finish_reason=self._resolve_completion_finish_reason(backend_finish_reason),
             index=0,
             logprobs=logprobs_data,
             text=text,
@@ -542,13 +594,15 @@ class TritonLLMEngine(LLMEngine):
         )
 
         echo_tensor_name = None
-        for input in model.config()["input"]:
-            if input["name"] in [
+        supports_return_finish_reason = False
+        for input in model.config().get("input", []):
+            if echo_tensor_name is None and input["name"] in [
                 "exclude_input_in_output",
                 "sampling_param_exclude_input_from_output",
             ]:
                 echo_tensor_name = input["name"]
-                break
+            if input["name"] == "return_finish_reason":
+                supports_return_finish_reason = True
 
         return TritonModelMetadata(
             name=name,
@@ -564,6 +618,7 @@ class TritonLLMEngine(LLMEngine):
             embedding_request_converter=self._determine_request_converter(
                 backend, RequestKind.EMBEDDING
             ),
+            supports_return_finish_reason=supports_return_finish_reason,
         )
 
     def _get_model_metadata(self) -> Dict[str, TritonModelMetadata]:
@@ -730,6 +785,7 @@ class TritonLLMEngine(LLMEngine):
 
         previous_text = ""
         tool_parse_truncated = False
+        last_backend_finish_reason: Optional[str] = None
         include_usage = request.stream_options and request.stream_options.include_usage
         usage_accumulator = _StreamingUsageAccumulator(backend)
 
@@ -740,6 +796,9 @@ class TritonLLMEngine(LLMEngine):
 
         async for response in responses:
             delta_text = _get_output(response)
+            chunk_backend_finish_reason = _get_finish_reason_from_response(response)
+            if chunk_backend_finish_reason is not None:
+                last_backend_finish_reason = chunk_backend_finish_reason
             if include_usage:
                 usage_accumulator.update(response)
 
@@ -772,6 +831,7 @@ class TritonLLMEngine(LLMEngine):
                 tool_call_parser=tool_call_parser,
                 backend=backend,
                 is_final_response=response.final,
+                backend_finish_reason=last_backend_finish_reason,
             )
             previous_text = current_text
 
@@ -851,6 +911,7 @@ class TritonLLMEngine(LLMEngine):
         tool_call_parser: ToolCallParser,
         backend: str,
         is_final_response: bool,
+        backend_finish_reason: Optional[str] = None,
     ) -> Tuple[
         Optional[ChatCompletionStreamResponseDelta],
         Optional[ChatCompletionFinishReason],
@@ -936,10 +997,9 @@ class TritonLLMEngine(LLMEngine):
                     ]
                 )
 
-            finish_reason = (
-                ChatCompletionFinishReason.tool_calls
-                if auto_tools_called
-                else ChatCompletionFinishReason.stop
+            finish_reason = self._resolve_chat_finish_reason(
+                backend_finish_reason=backend_finish_reason,
+                auto_tools_called=auto_tools_called,
             )
         else:
             finish_reason = None
@@ -1058,12 +1118,16 @@ class TritonLLMEngine(LLMEngine):
         include_usage = request.stream_options and request.stream_options.include_usage
         usage_accumulator = _StreamingUsageAccumulator(backend)
         current_offset = 0
+        last_backend_finish_reason: Optional[str] = None
 
         async for response in responses:
             if include_usage:
                 usage_accumulator.update(response)
 
             text = _get_output(response)
+            chunk_backend_finish_reason = _get_finish_reason_from_response(response)
+            if chunk_backend_finish_reason is not None:
+                last_backend_finish_reason = chunk_backend_finish_reason
 
             # Parse logprobs for this chunk if requested
             chunk_logprobs = None
@@ -1080,7 +1144,11 @@ class TritonLLMEngine(LLMEngine):
             current_offset += len(text)
 
             choice = Choice(
-                finish_reason=FinishReason.stop if response.final else None,
+                finish_reason=(
+                    self._resolve_completion_finish_reason(last_backend_finish_reason)
+                    if response.final
+                    else None
+                ),
                 index=0,
                 logprobs=chunk_logprobs,
                 text=text,

@@ -588,7 +588,7 @@ class TestModelManagementInference(_ModelManagementBase):
         assert r.status_code == 200
         data = r.json()
         assert data["choices"][0]["text"].strip()
-        assert data["choices"][0]["finish_reason"] == "stop"
+        assert data["choices"][0]["finish_reason"] in ("stop", "length")
         self._assert_usage(data["usage"])
 
         self._assert_unload(base_url, model)
