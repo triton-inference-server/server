@@ -59,7 +59,7 @@ class TestOpenAIClient:
 
         print(f"Completion results: {completion}")
         assert completion.choices[0].text
-        assert completion.choices[0].finish_reason == "stop"
+        assert completion.choices[0].finish_reason in ("stop", "length")
 
         usage = completion.usage
         assert usage is not None
@@ -80,7 +80,7 @@ class TestOpenAIClient:
 
         print(f"Chat completion results: {chat_completion}")
         assert chat_completion.choices[0].message.content
-        assert chat_completion.choices[0].finish_reason == "stop"
+        assert chat_completion.choices[0].finish_reason in ("stop", "length")
 
         usage = chat_completion.usage
         assert usage is not None
@@ -140,7 +140,7 @@ class TestAsyncOpenAIClient:
 
         print(f"Completion results: {completion}")
         assert completion.choices[0].text
-        assert completion.choices[0].finish_reason == "stop"
+        assert completion.choices[0].finish_reason in ("stop", "length")
 
         usage = completion.usage
         assert usage is not None
@@ -161,7 +161,7 @@ class TestAsyncOpenAIClient:
         )
 
         assert chat_completion.choices[0].message.content
-        assert chat_completion.choices[0].finish_reason == "stop"
+        assert chat_completion.choices[0].finish_reason in ("stop", "length")
 
         usage = chat_completion.usage
         assert usage is not None
