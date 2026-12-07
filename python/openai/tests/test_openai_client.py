@@ -104,6 +104,56 @@ class TestOpenAIClient:
             # TODO: Consider using a different prompt. In TRT-LLM model, the second response may contain the prompt in the middle of the response even if echo is False, e.g. " Briefly explained.\nWhat is machine learning? She learns from data\nmachine learning".
             assert prompt not in response
 
+    def test_openai_client_completion_finish_reason(
+        self, client: openai.OpenAI, model: str, prompt: str, backend: str
+    ):
+        if backend != "vllm":
+            pytest.skip("Backend finish_reason propagation is only tested on vLLM")
+
+        truncated = client.completions.create(
+            prompt=prompt,
+            model=model,
+            max_tokens=1,
+            temperature=0.0,
+            seed=0,
+        )
+        assert truncated.choices[0].finish_reason == "length"
+
+        stopped = client.completions.create(
+            prompt=prompt,
+            model=model,
+            max_tokens=64,
+            stop=[" ", "\n"],
+            temperature=0.0,
+            seed=0,
+        )
+        assert stopped.choices[0].finish_reason == "stop"
+
+    def test_openai_client_chat_completion_finish_reason(
+        self, client: openai.OpenAI, model: str, messages: List[dict], backend: str
+    ):
+        if backend != "vllm":
+            pytest.skip("Backend finish_reason propagation is only tested on vLLM")
+
+        truncated = client.chat.completions.create(
+            messages=messages,
+            model=model,
+            max_completion_tokens=1,
+            temperature=0.0,
+            seed=0,
+        )
+        assert truncated.choices[0].finish_reason == "length"
+
+        stopped = client.chat.completions.create(
+            messages=messages,
+            model=model,
+            max_completion_tokens=64,
+            stop=[" ", "\n"],
+            temperature=0.0,
+            seed=0,
+        )
+        assert stopped.choices[0].finish_reason == "stop"
+
     @pytest.mark.skip(reason="Not Implemented Yet")
     def test_openai_client_function_calling(self):
         pass
