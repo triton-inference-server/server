@@ -46,23 +46,40 @@ except ImportError:
 
 
 def create_resnet50_torchtrt(models_dir, max_batch):
-    model = torchvision.models.resnet50(pretrained=True)
-    model.eval()
-    example_input = torch.rand(1, 3, 224, 224, dtype=torch.float)
+    # The dynamo frontend traces with inputs on the GPU, so the weights and the
+    # example input used for the TorchScript export must be there too.
+    model = torchvision.models.resnet50(pretrained=True).eval().cuda()
+    example_input = torch.rand(1, 3, 224, 224, dtype=torch.float).cuda()
 
-    resnet50_ts = torch.jit.trace(model, example_input)
+    # torch.export traces with the opt shape and specializes any size-1
+    # dimension to a constant, so the opt batch must be at least 2 or it would
+    # contradict the dynamic min..max batch range.
+    if max_batch < 2:
+        raise ValueError(
+            "max_batch must be at least 2 for a dynamic batch, got {}".format(max_batch)
+        )
+    opt_batch = max(2, max_batch // 2)
 
-    trt_ts_module = torch_tensorrt.compile(
-        resnet50_ts,
+    # Compile the eager module through the dynamo frontend. Handing it a
+    # torch.jit.trace ScriptModule makes Torch-TensorRT call
+    # inspect.signature() on a pybind11 builtin, which Python 3.14 rejects.
+    trt_gm = torch_tensorrt.compile(
+        model,
+        ir="dynamo",
         inputs=[
             torch_tensorrt.Input(
                 min_shape=[1, 3, 224, 224],
-                opt_shape=[1, 3, 224, 224],
+                opt_shape=[opt_batch, 3, 224, 224],
                 max_shape=[max_batch, 3, 224, 224],
                 dtype=torch.float,
             )
         ],
         enabled_precisions={torch.float},
+        # The C++ runtime puts the engines behind torch.ops.tensorrt ops, which
+        # TorchScript can trace and the PyTorch backend can load. Set it
+        # explicitly so a missing C++ runtime fails here instead of falling
+        # back to the untraceable Python runtime.
+        use_python_runtime=False,
     )
 
     model_name = "resnet50_libtorch"
@@ -75,7 +92,35 @@ def create_resnet50_torchtrt(models_dir, max_batch):
     except OSError:
         pass  # ignore existing dir
 
-    torch.jit.save(trt_ts_module, model_version_dir + "/model.pt")
+    # The PyTorch backend loads TorchScript, but torch_tensorrt.save() no longer
+    # offers output_format="torchscript". Trace and save it directly, which is
+    # what that option did.
+    model_path = model_version_dir + "/model.pt"
+    trt_ts = torch.jit.trace(trt_gm, example_input)
+    torch.jit.save(trt_ts, model_path)
+
+    # Free the eager model and the in-memory engines first: the reload builds its
+    # own engine, and running it at max_batch on top of them can run a smaller
+    # GPU out of memory.
+    del trt_ts, trt_gm, model, example_input
+    torch.cuda.empty_cache()
+
+    # The trace ran at batch 1. Reload the saved model and run it at both ends of
+    # the batch range, so a model that lost its dynamic batch dimension fails
+    # this job. This process has torch_tensorrt loaded, so it does not show that
+    # the PyTorch backend can load the model; the test jobs cover that.
+    loaded = torch.jit.load(model_path)
+    with torch.no_grad():
+        for batch in (1, max_batch):
+            output = loaded(torch.rand(batch, 3, 224, 224, device="cuda"))
+            if isinstance(output, (list, tuple)):
+                output = output[0]
+            if tuple(output.shape) != (batch, 1000):
+                raise RuntimeError(
+                    "{} returned shape {} for batch {}, expected ({}, 1000)".format(
+                        model_path, tuple(output.shape), batch, batch
+                    )
+                )
 
 
 def create_resnet50_torchtrt_modelconfig(models_dir, max_batch):
