@@ -992,8 +992,8 @@ if [ "$SERVER_PID" != "0" ]; then
     kill $SERVER_PID
     wait $SERVER_PID
     RET=1
-elif [ `grep -c "Error: --http-max-input-size must be at least 1048576 bytes (1MB)." ${SERVER_LOG}` != "1" ]; then
-    echo -e "\n***\n*** Failed. Expected '--http-max-input-size must be at least 1048576 bytes (1MB)' to be found in log\n***"
+elif [ `grep -c "Error: --http-max-input-size must be at least 1048576 bytes (1MiB)." ${SERVER_LOG}` != "1" ]; then
+    echo -e "\n***\n*** Failed. Expected '--http-max-input-size must be at least 1048576 bytes (1MiB)' to be found in log\n***"
     cat $SERVER_LOG
     RET=1
 fi

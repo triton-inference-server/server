@@ -49,7 +49,7 @@ BYTES_PER_INT64 = (
 )
 DEFAULT_LIMIT_BYTES = 64 * MIB  # 64MB default limit
 INCREASED_LIMIT_BYTES = 128 * MIB  # 128MB increased limit
-DECREASED_LIMIT_BYTES = 2**20  # 1MB decreased limit (the minimum)
+DECREASED_LIMIT_BYTES = 1 * MIB  # 1MB decreased limit (the minimum)
 
 # Calculate element counts for size limits
 DEFAULT_LIMIT_ELEMENTS = DEFAULT_LIMIT_BYTES // BYTES_PER_FP32  # 16,777,216 elements
