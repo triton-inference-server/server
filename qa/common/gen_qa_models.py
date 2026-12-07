@@ -2798,7 +2798,9 @@ if __name__ == "__main__":
 
         RESNET50_LABEL_FILE = "resnet50_labels.txt"
     if FLAGS.openvino:
-        import openvino.runtime as ov
+        # openvino.runtime is gone in OpenVINO 2026; the top-level package
+        # exposes Model and opset1 directly.
+        import openvino as ov
 
     import test_util as tu
 
