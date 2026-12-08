@@ -41,12 +41,22 @@ pip3 uninstall -y torch
 pip3 uninstall -y numpy
 # NOTE: Using this subtest as a test case that involves using a python model with
 # numpy 2.X without changing the environments used in all the other test cases.
+# torch 2.5.0 has no wheels for Python 3.13+ (Ubuntu 26.04 ships 3.14), so
+# newer Pythons get the torch that install_test_torch uses and its torchvision.
 if [ "$TEST_JETSON" == "0" ] && [[ ${TEST_WINDOWS} == 0 ]]; then
     pip3 install "numpy>=2"
-    pip3 install torch==2.5.0 torchvision==0.20.0 --index-url https://download.pytorch.org/whl/cu124
+    if python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
+        pip3 install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
+    else
+        pip3 install torch==2.5.0 torchvision==0.20.0 --index-url https://download.pytorch.org/whl/cu124
+    fi
 else
     pip3 install "numpy>=2"
-    pip3 install torch==2.5.0 -f https://download.pytorch.org/whl/torch_stable.html torchvision==0.20.0
+    if python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
+        pip3 install torch==2.14.1 torchvision==0.29.1
+    else
+        pip3 install torch==2.5.0 -f https://download.pytorch.org/whl/torch_stable.html torchvision==0.20.0
+    fi
 fi
 
 # Install `validators` for Model Instance Kind example
