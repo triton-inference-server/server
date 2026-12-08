@@ -440,3 +440,55 @@ https://github.com/triton-inference-server/tensorrtllm_backend?tab=readme-ov-fil
 The vLLM backend uses the custom metrics API to track and expose specific metrics about
 LLMs to Triton:
 https://github.com/triton-inference-server/vllm_backend?tab=readme-ov-file#triton-metrics
+
+## ORCA load metrics on HTTP generation endpoints
+
+Start Triton with `--orca-metrics-config=/path/to/orca.json` to map
+Prometheus gauges to ORCA named metrics for `/generate` and
+`/generate_stream`. Triton reads and validates this JSON file at startup.
+
+```json
+{
+  "orca": {
+    "schema_version": 1,
+    "named_metrics": {
+      "triton_pending_requests": {
+        "source": "nv_inference_pending_request_count",
+        "labels": {"model": "my_model", "version": "1"},
+        "aggregation": "single"
+      }
+    }
+  }
+}
+```
+
+Send `endpoint-load-metrics-format: json` or
+`endpoint-load-metrics-format: text` to opt in.
+
+```text
+endpoint-load-metrics: JSON {"named_metrics":{"triton_pending_requests":2}}
+endpoint-load-metrics: TEXT named_metrics.triton_pending_requests=2
+```
+
+`source` is the exact Prometheus metric name. Optional `labels` match
+case-sensitive string values and allow additional labels on the sample. The
+labels are fixed for every request. To select a model version or an ensemble
+component, specify its labels in the configuration. `single` is the default
+and only supported aggregation and requires exactly one matching gauge sample
+with a finite, nonnegative value.
+
+Duplicate names, unknown fields, and
+unsupported aggregation modes cause startup to fail. Missing, ambiguous, or
+invalid samples are omitted from the report. Triton omits the header when
+metrics are disabled, all mappings are omitted, or the header value exceeds
+4096 bytes. Inference continues in each case. Starting without the config flag
+falls back to legacy KV cache only implementation.
+
+For a blocking model such as native PyTorch, `nv_inference_pending_request_count`
+measures requests still waiting in Triton's scheduler. Asynchronous LLM backends
+can have a separate queue after Triton hands off the request. When an engine
+publishes a waiting gauge to Triton, give the engine and scheduler gauges
+separate output names. For example, TensorRT-LLM C++ inflight backend versions
+that export `nv_trt_llm_request_metrics` report active minus scheduled requests
+for the `request_type: waiting` series. Use the `model` and `version` labels
+observed in `/metrics`.

@@ -48,6 +48,8 @@ CLIENT_PY=${BASE_DIR}/orca_http_test.py
 CLIENT_LOG="${NAME}_orca_http_test.log"
 source ../common/trtllm_util.sh
 
+TRITONSERVER="$SERVER" python3 "$CLIENT_PY" OrcaConfigTest || exit 1
+
 clone_tensorrt_llm_backend_repo
 build_gpt2_base_model
 build_gpt2_tensorrt_engine
@@ -64,7 +66,7 @@ fi
 
 RET=0
 
-python3 $CLIENT_PY "http://localhost:8000/v2/models/${MODEL_NAME}/generate" >>$CLIENT_LOG 2>&1
+python3 "$CLIENT_PY" "http://localhost:8000/v2/models/${MODEL_NAME}/generate" >>$CLIENT_LOG 2>&1
 
 if [ $? -ne 0 ]; then
     echo "Failed: Client test had a non-zero return code."

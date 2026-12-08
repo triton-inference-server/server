@@ -41,6 +41,7 @@
 #include <thread>
 
 #include "classification.h"
+#include "orca_http.h"
 
 #define TRITONJSON_STATUSTYPE TRITONSERVER_Error*
 #define TRITONJSON_STATUSRETURN(M) \
@@ -1197,7 +1198,8 @@ HTTPAPIServer::HTTPAPIServer(
     const std::shared_ptr<SharedMemoryManager>& shm_manager, const int32_t port,
     const bool reuse_port, const std::string& address,
     const std::string& header_forward_pattern, const int thread_cnt,
-    const size_t max_input_size, const RestrictedFeatures& restricted_apis)
+    const size_t max_input_size, const RestrictedFeatures& restricted_apis,
+    const OrcaMetricsOptions& orca_metrics_options)
     : HTTPServer(port, reuse_port, address, header_forward_pattern, thread_cnt),
       server_(server), trace_manager_(trace_manager), shm_manager_(shm_manager),
       allocator_(nullptr), server_regex_(R"(/v2(?:/health/(live|ready))?)"),
@@ -1210,7 +1212,8 @@ HTTPAPIServer::HTTPAPIServer(
       cudasharedmemory_regex_(
           R"(/v2/cudasharedmemory(?:/region/([^/]+))?/(status|register|unregister))"),
       trace_regex_(R"(/v2/trace/setting)"), max_input_size_(max_input_size),
-      restricted_apis_(restricted_apis)
+      restricted_apis_(restricted_apis),
+      orca_metrics_options_(orca_metrics_options)
 {
   // FIXME, don't cache server metadata. The http endpoint should
   // not be deciding that server metadata will not change during
@@ -3505,12 +3508,13 @@ HTTPAPIServer::HandleGenerate(
         server_.get(), req, GetResponseCompressionType(req),
         generate_stream_request_schema_.get(),
         generate_stream_response_schema_.get(), streaming, irequest_shared,
-        shm_manager_, max_input_size_));
+        shm_manager_, max_input_size_, orca_metrics_options_));
   } else {
     generate_request.reset(new GenerateRequestClass(
         server_.get(), req, GetResponseCompressionType(req),
         generate_request_schema_.get(), generate_response_schema_.get(),
-        streaming, irequest_shared, shm_manager_, max_input_size_));
+        streaming, irequest_shared, shm_manager_, max_input_size_,
+        orca_metrics_options_));
   }
   generate_request->trace_ = trace;
 
@@ -4508,30 +4512,13 @@ HTTPAPIServer::GenerateRequestClass::StartResponse(
 
 
 #ifdef TRITON_ENABLE_METRICS
-  // logic to add kv_cache metrics to response header
-  // Get the metrics in Prometheus format
-
-  // ENDPOINT_LOAD_METRICS_TYPE is request header that specifies which load
-  // report format `endpoint-load-metrics` will be in. If not present, the
-  // response header will not be written and the feature is disabled.
-  //
-  // The valid values for ENDPOINT_LOAD_METRICS_TYPE header are:
-  //
-  // "text"
-  // "json"
-  //
-  // Any other value will have behavior equivalent to being unset while also
-  // logging an error.
-  auto server = infer_request->EvHtpServer();
-  const char* orca_metric_format = nullptr;
-  evhtp_header_t* metric_format_header =
+  // Generation responses take a single ORCA snapshot when headers start.
+  const auto* format =
       evhtp_headers_find_header(req->headers_in, ENDPOINT_LOAD_METRICS_TYPE);
-
-  if (metric_format_header != nullptr) {
-    orca_metric_format = metric_format_header->val;
-  }
-  if (orca_metric_format != nullptr && server != nullptr) {
-    SetEndpointLoadMetricsHeader(req, orca_metric_format, server);
+  if (format != nullptr && format->val != nullptr) {
+    SetEndpointLoadMetricsHeader(
+        req, format->val, infer_request->server_,
+        infer_request->orca_metrics_options_);
   }
 #endif  // TRITON_ENABLE_METRICS
 
@@ -5012,11 +4999,13 @@ HTTPAPIServer::Create(
     const bool reuse_port, const std::string& address,
     const std::string& header_forward_pattern, const int thread_cnt,
     const size_t max_input_size, const RestrictedFeatures& restricted_features,
-    std::unique_ptr<HTTPServer>* http_server)
+    std::unique_ptr<HTTPServer>* http_server,
+    const OrcaMetricsOptions& orca_metrics_options)
 {
   http_server->reset(new HTTPAPIServer(
       server, trace_manager, shm_manager, port, reuse_port, address,
-      header_forward_pattern, thread_cnt, max_input_size, restricted_features));
+      header_forward_pattern, thread_cnt, max_input_size, restricted_features,
+      orca_metrics_options));
 
   const std::string addr = address + ":" + std::to_string(port);
   LOG_INFO << "Started HTTPService at " << addr;

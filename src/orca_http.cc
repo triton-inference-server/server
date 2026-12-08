@@ -1,4 +1,4 @@
-// Copyright 2019-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -26,208 +26,459 @@
 
 #include "orca_http.h"
 
-void
-SetEndpointLoadMetricsHeader(
-    evhtp_request_t* req, const char* orca_metric_format,
-    TRITONSERVER_Server* server)
+#include <re2/re2.h>
+
+#include <algorithm>
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <limits>
+#include <unordered_set>
+
+#include "common.h"
+#include "triton/common/logging.h"
+
+#define TRITONJSON_STATUSTYPE TRITONSERVER_Error*
+#define TRITONJSON_STATUSRETURN(M) \
+  return TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INTERNAL, (M).c_str())
+#define TRITONJSON_STATUSSUCCESS nullptr
+#include "triton/common/triton_json.h"
+
+namespace triton { namespace server {
+
+namespace {
+
+constexpr char ENDPOINT_LOAD_METRICS_NAME[] = "endpoint-load-metrics";
+constexpr std::string_view KV_CACHE_BLOCK_METRICS =
+    "nv_trt_llm_kv_cache_block_metrics";
+constexpr size_t MAX_ORCA_CONFIG_SIZE = 64 * 1024;
+constexpr size_t MAX_ORCA_MAPPINGS = 64;
+constexpr size_t MAX_ORCA_NAME_SIZE = 64;
+constexpr size_t MAX_ORCA_HEADER_SIZE = 4096;
+
+using JsonValue = triton::common::TritonJson::Value;
+using Labels = std::vector<std::pair<std::string_view, std::string>>;
+
+Labels::const_iterator
+FindLabel(const Labels& labels, std::string_view name)
 {
-  const std::string orca_type = orca_metric_format;
-  TRITONSERVER_Metrics* metrics = nullptr;
-  TRITONSERVER_Error* err = TRITONSERVER_ServerMetrics(server, &metrics);
-  if (err == nullptr) {
-    const char* base;
-    size_t byte_size;
-    err = TRITONSERVER_MetricsFormatted(
-        metrics, TRITONSERVER_METRIC_PROMETHEUS, &base, &byte_size);
-    if (err == nullptr) {
-      std::string formatted_metrics(base, byte_size);
-      // Extract the KV utilization metrics from the Prometheus formatted
-      // string.
-      std::string extracted_kv_metrics =
-          ExtractKVMetrics(formatted_metrics, orca_type);
-      if (!extracted_kv_metrics.empty()) {
-        evhtp_headers_add_header(
-            req->headers_out, evhtp_header_new(
-                                  ENDPOINT_LOAD_METRICS_NAME,
-                                  extracted_kv_metrics.c_str(), 1, 1));
-      } else {
-        LOG_ERROR << "ENDPOINT_LOAD_METRICS_TYPE request header is set but "
-                     "extracted_kv_metrics is "
-                     "empty, no header written. orca_type="
-                  << orca_type;
-      }
-    }
-  } else {
-    // Handle potential errors
-    LOG_ERROR << "Failed to get KV metrics: " << TRITONSERVER_ErrorMessage(err);
-    TRITONSERVER_ErrorDelete(err);
-  }
-  TRITONSERVER_MetricsDelete(metrics);
+  return std::find_if(labels.begin(), labels.end(), [name](const auto& label) {
+    return label.first == name;
+  });
 }
 
-std::vector<PromMetric>
-MetricFamilyExtractor(const std::string& input, const std::string& metricFamily)
+TRITONSERVER_Error*
+ConfigError(const std::string& message)
 {
-  std::vector<PromMetric> metrics;
-  // Construct the regex pattern using the provided metricFamily.
+  return TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, message.c_str());
+}
 
-  // `labelGroup` is a capturing group that captures all characters within curly
-  // braces, excluding line breaks.
-  std::string labelGroup = "(?:{(.*?)})";
-
-  // `valueGroup` is a capturing group that captures a number with its
-  // decimals if any.
-  std::string valueGroup = R"((\d+(?:\.\d+)?))";
-
-  // `patternStr` matches on lines starting with `metricFamily` then captures
-  // its labels if any, then (optionally) matches any whitespace, then captures
-  // its numeric double value.
-  //
-  // For example, `patternStr` would match on input:
-  // `nv_trt_llm_kv_cache_block_metrics{kv_cache_block_type="used",model="tensorrt_llm",version="1"}
-  // 3`
-  //
-  // with 2 capturing groups:
-  // 1. `kv_cache_block_type="used",model="tensorrt_llm",version="1"`
-  // 2. `3`
-  std::string patternStr = metricFamily + labelGroup + R"(?\s*)" + valueGroup;
-  re2::RE2 pattern(patternStr);
-  re2::StringPiece inputPiece(input);
-
-  std::string labelString;
-  std::string metric_value;
-
-  while (re2::RE2::FindAndConsume(
-      &inputPiece, pattern, &labelString, &metric_value)) {
-    PromMetric metric;
-
-    // Extract labels if they exist
-    if (!labelString.empty()) {
-      // `labelPattern` captures any alphanumeric sequence that precedes an '='
-      // character, then captures the following quoted character sequence. These
-      // groups are exahstive given the prometheus data model:
-      // https://prometheus.io/docs/concepts/data_model/#metric-names-and-labels
-      //
-      // For example, calling FindAndConsume() with `labelPattern` on input:
-      // `kv_cache_block_type="used",model="tensorrt_llm",version="1"`
-      //
-      // matches 3 times with 2 capturing groups each:
-      //
-      // Match #1
-      // 1. `kv_cache_block_type`
-      // 2. `used`
-      //
-      // Match #2
-      // 1. `model`
-      // 2. `tensorrt_llm`
-      //
-      // Match #3
-      // 1. `version`
-      // 2. `1`
-      re2::RE2 labelPattern(R"((\w+)=\"([^\"]*)\")");
-      re2::StringPiece labelPiece(labelString);
-      std::string key, value;
-      while (
-          re2::RE2::FindAndConsume(&labelPiece, labelPattern, &key, &value)) {
-        // Populate the metric's labels map
-        metric.labels[key] = value;
-      }
+TRITONSERVER_Error*
+CheckFields(JsonValue& object, std::initializer_list<std::string_view> allowed)
+{
+  std::vector<std::string> members;
+  RETURN_IF_ERR(object.Members(&members));
+  std::unordered_set<std::string> seen;
+  for (const auto& key : members) {
+    if (std::find(allowed.begin(), allowed.end(), key) == allowed.end()) {
+      return ConfigError("unknown field '" + key + "'");
     }
+    if (!seen.insert(key).second) {
+      return ConfigError("duplicate field '" + key + "'");
+    }
+  }
+  return nullptr;
+}
 
-    // Assign the metric its value and add it to the family list
-    metric.value = stod(metric_value);
-    metrics.push_back(metric);
+void
+WarnOrca(const std::string& message)
+{
+  using namespace std::chrono;
+  static std::atomic<int64_t> next_log{std::numeric_limits<int64_t>::min()};
+  const auto now =
+      duration_cast<seconds>(steady_clock::now().time_since_epoch()).count();
+  auto next = next_log.load(std::memory_order_relaxed);
+  if ((now >= next) && next_log.compare_exchange_strong(
+                           next, now + 60, std::memory_order_relaxed)) {
+    LOG_WARNING << "ORCA metrics: " << message;
+  }
+}
+
+std::string_view
+TakeLine(std::string_view* snapshot)
+{
+  const auto end = snapshot->find('\n');
+  auto line = snapshot->substr(0, end);
+  snapshot->remove_prefix(
+      end == std::string_view::npos ? line.size() : end + 1);
+  return line;
+}
+
+std::string_view
+TakeName(std::string_view* sample)
+{
+  const auto name = sample->substr(0, sample->find_first_of("{ \t"));
+  sample->remove_prefix(name.size());
+  return name;
+}
+
+// The internal snapshot uses Prometheus text escaping for quoted label values.
+bool
+ParseLabels(std::string_view* sample, Labels* labels)
+{
+  labels->clear();
+  if (!sample->starts_with('{')) {
+    return true;
   }
 
-  return metrics;
+  static const re2::RE2 label_pattern(
+      R"re([ \t]*([a-zA-Z_][a-zA-Z0-9_]*)[ \t]*=[ \t]*"((?:[^"\\]|\\[\\"n])*)"[ \t]*([,}]))re");
+  re2::StringPiece input(sample->data() + 1, sample->size() - 1);
+  re2::StringPiece key, escaped, separator;
+  while (re2::RE2::Consume(&input, label_pattern, &key, &escaped, &separator)) {
+    const std::string_view name(key.data(), key.size());
+    if (FindLabel(*labels, name) != labels->end()) {
+      return false;
+    }
+    std::string value;
+    value.reserve(escaped.size());
+    for (size_t i = 0; i < escaped.size(); ++i) {
+      char c = escaped[i];
+      if (c == '\\') {
+        c = escaped[++i];
+        if (c == 'n') {
+          c = '\n';
+        }
+      }
+      value += c;
+    }
+    labels->emplace_back(name, std::move(value));
+    if (separator == "}") {
+      *sample = std::string_view(input.data(), input.size());
+      return true;
+    }
+  }
+
+  // Accept an empty label set or a trailing comma.
+  static const re2::RE2 closing_brace(R"([ \t]*})");
+  if (!re2::RE2::Consume(&input, closing_brace)) {
+    return false;
+  }
+  *sample = std::string_view(input.data(), input.size());
+  return true;
+}
+
+bool
+ParseValue(std::string_view sample, double* value)
+{
+  if (sample.empty() || (sample.front() != ' ' && sample.front() != '\t')) {
+    return false;
+  }
+  const auto start = sample.find_first_not_of(" \t");
+  if (start == std::string_view::npos) {
+    return false;
+  }
+  sample.remove_prefix(start);
+  auto number = sample.substr(0, sample.find_first_of(" \t"));
+  if (number.starts_with('+')) {
+    number.remove_prefix(1);
+    if (number.starts_with('-')) {
+      return false;
+    }
+  }
+
+  const auto end = number.data() + number.size();
+  const auto result = std::from_chars(number.data(), end, *value);
+  return (result.ec == std::errc{}) && (result.ptr == end) &&
+         std::isfinite(*value) && (*value >= 0);
 }
 
 std::string
-ExtractKVMetrics(
-    const std::string& prometheus_metrics, const std::string& orca_type)
+LegacyReport(std::string_view snapshot, std::string_view format)
 {
-  std::string metric_family = KV_CACHE_BLOCK_METRICS_FAMILY;
-  std::vector<PromMetric> kv_cache_metrics =
-      MetricFamilyExtractor(prometheus_metrics, metric_family);
-
   double tokens_per_block = -1;
   double used_blocks = -1;
   double max_blocks = -1;
+  Labels labels;
+  while (!snapshot.empty()) {
+    auto sample = TakeLine(&snapshot);
+    if (TakeName(&sample) != KV_CACHE_BLOCK_METRICS) {
+      continue;
+    }
+    double value;
+    if (!ParseLabels(&sample, &labels) || !ParseValue(sample, &value)) {
+      continue;
+    }
+    auto type = FindLabel(labels, "kv_cache_block_type");
+    if (type == labels.end()) {
+      continue;
+    }
+    if (type->second == "tokens_per") {
+      tokens_per_block = value;
+    } else if (type->second == "used") {
+      used_blocks = value;
+    } else if (type->second == "max") {
+      max_blocks = value;
+    }
+  }
 
-  for (const auto& metric : kv_cache_metrics) {
-    if (metric.labels.count(KV_CACHE_BLOCK_TYPE) > 0) {
-      std::string type = metric.labels.at(KV_CACHE_BLOCK_TYPE);
-      if (type == KV_CACHE_BLOCK_TYPE_TOKENS_PER) {
-        tokens_per_block = metric.value;
-      } else if (type == KV_CACHE_BLOCK_TYPE_USED) {
-        used_blocks = metric.value;
-      } else if (type == KV_CACHE_BLOCK_TYPE_MAX) {
-        max_blocks = metric.value;
+  if (tokens_per_block < 0 || used_blocks < 0 || max_blocks < 0) {
+    WarnOrca("legacy KV cache samples are missing or invalid");
+    return {};
+  }
+  const double utilization = max_blocks > 0 ? used_blocks / max_blocks : 0;
+  const double capacity = max_blocks * tokens_per_block;
+  if (!std::isfinite(utilization) || (capacity >= std::ldexp(1.0, 64))) {
+    WarnOrca("legacy KV cache report is out of range");
+    return {};
+  }
+  const auto token_capacity = static_cast<uint64_t>(capacity);
+
+  if (format == "text") {
+    return "TEXT named_metrics.kv_cache_utilization=" +
+           std::to_string(utilization) + ", named_metrics.max_token_capacity=" +
+           std::to_string(token_capacity);
+  }
+
+  JsonValue report(triton::common::TritonJson::ValueType::OBJECT);
+  JsonValue named_metrics(
+      report, triton::common::TritonJson::ValueType::OBJECT);
+  named_metrics.AddDouble("kv_cache_utilization", utilization);
+  named_metrics.AddUInt("max_token_capacity", token_capacity);
+  report.Add("named_metrics", std::move(named_metrics));
+  triton::common::TritonJson::WriteBuffer buffer;
+  report.Write(&buffer);
+  return std::string("JSON ") + buffer.Contents();
+}
+
+}  // namespace
+
+TRITONSERVER_Error*
+OrcaMetricsConfig::Load(
+    const std::string& path, std::shared_ptr<const OrcaMetricsConfig>* config)
+{
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    return ConfigError("cannot open file");
+  }
+  std::string contents(MAX_ORCA_CONFIG_SIZE + 1, '\0');
+  file.read(contents.data(), contents.size());
+  if (file.bad() || !file.eof()) {
+    return ConfigError("cannot read file or file exceeds 64 KiB");
+  }
+  contents.resize(file.gcount());
+  if (contents.find('\0') != std::string::npos) {
+    return ConfigError("JSON contains a NUL byte");
+  }
+
+  JsonValue root, orca, named_metrics;
+  RETURN_MSG_IF_ERR(
+      root.Parse(contents.data(), contents.size()), "invalid JSON");
+  RETURN_IF_ERR(CheckFields(root, {"orca"}));
+  RETURN_IF_ERR(root.MemberAsObject("orca", &orca));
+  RETURN_IF_ERR(CheckFields(orca, {"schema_version", "named_metrics"}));
+  uint64_t version;
+  RETURN_MSG_IF_ERR(
+      orca.MemberAsUInt("schema_version", &version), "schema_version");
+  if (version != 1) {
+    return ConfigError("schema_version must be 1");
+  }
+  RETURN_IF_ERR(orca.MemberAsObject("named_metrics", &named_metrics));
+  std::vector<std::string> names;
+  RETURN_IF_ERR(named_metrics.Members(&names));
+  if (names.empty() || names.size() > MAX_ORCA_MAPPINGS) {
+    return ConfigError("named_metrics must contain 1 to 64 mappings");
+  }
+
+  static const re2::RE2 output_pattern("[a-zA-Z_][a-zA-Z0-9_]*");
+  static const re2::RE2 source_pattern("[a-zA-Z_:][a-zA-Z0-9_:]*");
+  auto result = std::make_shared<OrcaMetricsConfig>();
+  std::unordered_set<std::string> seen;
+  for (const auto& name : names) {
+    if (name.size() > MAX_ORCA_NAME_SIZE ||
+        !re2::RE2::FullMatch(name, output_pattern)) {
+      return ConfigError(
+          "invalid output name '" + name +
+          "' (use up to 64 identifier characters)");
+    }
+    if (!seen.insert(name).second) {
+      return ConfigError("duplicate output name '" + name + "'");
+    }
+    JsonValue mapping;
+    std::string source;
+    RETURN_IF_ERR(named_metrics.MemberAsObject(name.c_str(), &mapping));
+    RETURN_IF_ERR(CheckFields(mapping, {"source", "labels", "aggregation"}));
+    RETURN_MSG_IF_ERR(
+        mapping.MemberAsString("source", &source), "source for '" + name + "'");
+    if (!re2::RE2::FullMatch(source, source_pattern)) {
+      return ConfigError("invalid source for '" + name + "'");
+    }
+    if (mapping.Find("aggregation")) {
+      std::string aggregation;
+      RETURN_MSG_IF_ERR(
+          mapping.MemberAsString("aggregation", &aggregation),
+          "aggregation for '" + name + "'");
+      if (aggregation != "single") {
+        return ConfigError("aggregation for '" + name + "' must be single");
+      }
+    }
+    Selector selector{name, {}, result->count_++};
+    if (mapping.Find("labels")) {
+      JsonValue labels;
+      std::vector<std::string> keys;
+      RETURN_IF_ERR(mapping.MemberAsObject("labels", &labels));
+      RETURN_IF_ERR(labels.Members(&keys));
+      for (const auto& key : keys) {
+        if (!re2::RE2::FullMatch(key, output_pattern)) {
+          return ConfigError(
+              "invalid label name '" + key + "' for '" + name + "'");
+        }
+        std::string value;
+        RETURN_MSG_IF_ERR(
+            labels.MemberAsString(key.c_str(), &value),
+            "label '" + key + "' for '" + name + "'");
+        if (!selector.labels.emplace(key, std::move(value)).second) {
+          return ConfigError(
+              "duplicate label '" + key + "' for '" + name + "'");
+        }
+      }
+    }
+    result->selectors_[source].push_back(std::move(selector));
+  }
+  *config = std::move(result);
+  return nullptr;
+}
+
+std::string
+OrcaMetricsConfig::Report(
+    std::string_view snapshot, std::string_view format) const
+{
+  struct Match {
+    size_t count{0};
+    double value{0};
+    bool valid{false};
+  };
+  std::vector<Match> matches(count_);
+
+  // Prometheus writes each # TYPE line before the samples of its family.
+  // Scan the snapshot once and parse labels only for configured gauge families.
+  auto family = selectors_.end();
+  Labels labels;
+  while (!snapshot.empty()) {
+    auto line = TakeLine(&snapshot);
+    if (line.starts_with("# TYPE ")) {
+      line.remove_prefix(7);
+      const auto name = TakeName(&line);
+      family = (line == " gauge") ? selectors_.find(name) : selectors_.end();
+    } else if (family != selectors_.end() && TakeName(&line) == family->first) {
+      if (!ParseLabels(&line, &labels)) {
+        continue;
+      }
+      double value = 0;
+      const bool valid = ParseValue(line, &value);
+      for (const auto& selector : family->second) {
+        const auto matches_label = [&labels](const auto& filter) {
+          const auto label = FindLabel(labels, filter.first);
+          return label != labels.end() && label->second == filter.second;
+        };
+        if (std::all_of(
+                selector.labels.begin(), selector.labels.end(),
+                matches_label)) {
+          auto& match = matches[selector.index];
+          ++match.count;
+          match.value = value;
+          match.valid = valid;
+        }
       }
     }
   }
 
-  // Return early if not all kv metrics are found and set.
-  if (tokens_per_block < 0 || used_blocks < 0 || max_blocks < 0) {
-    LOG_ERROR << "One or more of the kv metrics was not found or invalid.";
-    return "";
+  const bool json = format == "json";
+  std::string report = json ? "JSON {\"named_metrics\":{" : "TEXT ";
+  bool has_output = false;
+  const Selector* omitted = nullptr;
+  size_t omitted_count = 0;
+  for (const auto& [source, selectors] : selectors_) {
+    for (const auto& selector : selectors) {
+      const auto& match = matches[selector.index];
+      if (match.count != 1 || !match.valid) {
+        omitted = &selector;
+        ++omitted_count;
+        continue;
+      }
+      if (has_output) {
+        report += json ? "," : ", ";
+      }
+      report += json ? "\"" : "named_metrics.";
+      report += selector.output_name;
+      report += json ? "\":" : "=";
+      char number[32];
+      const auto result =
+          std::to_chars(number, number + sizeof(number), match.value);
+      if (result.ec != std::errc{}) {
+        WarnOrca("failed to serialize a gauge value");
+        return {};
+      }
+      report.append(number, result.ptr);
+      has_output = true;
+    }
   }
-
-  // Calculate derived metrics
-  double kv_cache_utilization = 0;
-  if (max_blocks > 0) {
-    kv_cache_utilization = used_blocks / max_blocks;
+  if (json) {
+    report += "}}";
   }
-  double max_token_capacity = max_blocks * tokens_per_block;
-
-  std::unordered_map<std::string, double>
-      metrics;  // metrics vector to pass down
-  metrics[KV_CACHE_UTIL_KEY] = kv_cache_utilization;
-  metrics[MAX_TOKEN_CAPACITY_KEY] = max_token_capacity;
-
-  return OrcaKVMetricHeader(orca_type, metrics);
+  if (report.size() > MAX_ORCA_HEADER_SIZE) {
+    WarnOrca("report exceeds the 4096-byte response header limit");
+    return {};
+  }
+  if (omitted != nullptr) {
+    WarnOrca(
+        std::to_string(omitted_count) +
+        " mapping(s) lack a unique, valid gauge sample, including '" +
+        omitted->output_name + "'");
+  }
+  return has_output ? report : std::string{};
 }
 
-std::string
-OrcaKVMetricHeader(
-    const std::string& orca_type,
-    std::unordered_map<std::string, double> metrics)
+void
+SetEndpointLoadMetricsHeader(
+    evhtp_request_t* req, std::string_view format, TRITONSERVER_Server* server,
+    const OrcaMetricsOptions& options)
 {
-  // Logic to construct and format response header
-  std::string header_contents = "";
-  const std::string named_metrics_key = NAMED_METRICS;
-  const std::string kv_util_key = KV_CACHE_UTIL_KEY;
-  const std::string max_token_key = MAX_TOKEN_CAPACITY_KEY;
-
-  if (orca_type == "json") {
-    // Format the metrics according to the ORCA protocol as JSON.
-    triton::common::TritonJson::Value orca_metrics(
-        triton::common::TritonJson::ValueType::OBJECT);
-    triton::common::TritonJson::Value named_metrics(
-        orca_metrics, triton::common::TritonJson::ValueType::OBJECT);
-
-    named_metrics.AddDouble(kv_util_key.c_str(), metrics[kv_util_key]);
-    named_metrics.AddUInt(max_token_key.c_str(), metrics[max_token_key]);
-    orca_metrics.Add(named_metrics_key.c_str(), std::move(named_metrics));
-
-    triton::common::TritonJson::WriteBuffer buffer;
-    orca_metrics.Write(&buffer);
-    header_contents = std::string("JSON ") + buffer.Contents();
-
-  } else if (orca_type == "text") {
-    // Format the metrics according to the ORCA protocol as Native HTTP
-    // (comma separated list).
-    const std::string prefix = named_metrics_key + ".";
-
-    header_contents = "TEXT ";
-    header_contents += prefix + kv_util_key + "=" +
-                       std::to_string(metrics[kv_util_key]) + ", ";
-    header_contents +=
-        prefix + max_token_key + "=" +
-        std::to_string(static_cast<uint64_t>(metrics[max_token_key]));
-  } else {
-    LOG_ERROR << "orca_type is set to an invalid type: " << orca_type;
+  if (format != "text" && format != "json") {
+    return;
   }
 
-  return header_contents;
+  if (!options.enabled) {
+    WarnOrca("Triton metrics are disabled");
+    return;
+  }
+
+  TRITONSERVER_Metrics* raw_metrics = nullptr;
+  auto* err = TRITONSERVER_ServerMetrics(server, &raw_metrics);
+  std::unique_ptr<TRITONSERVER_Metrics, decltype(&TRITONSERVER_MetricsDelete)>
+      metrics(raw_metrics, TRITONSERVER_MetricsDelete);
+  const char* base;
+  size_t size;
+  if (err == nullptr) {
+    err = TRITONSERVER_MetricsFormatted(
+        metrics.get(), TRITONSERVER_METRIC_PROMETHEUS, &base, &size);
+  }
+  if (err != nullptr) {
+    WarnOrca(TRITONSERVER_ErrorMessage(err));
+    TRITONSERVER_ErrorDelete(err);
+    return;
+  }
+
+  const std::string_view snapshot(base, size);
+  const auto report = options.config ? options.config->Report(snapshot, format)
+                                     : LegacyReport(snapshot, format);
+  if (!report.empty()) {
+    evhtp_headers_add_header(
+        req->headers_out,
+        evhtp_header_new(ENDPOINT_LOAD_METRICS_NAME, report.c_str(), 1, 1));
+  }
 }
+
+}}  // namespace triton::server

@@ -205,7 +205,8 @@ class HTTPAPIServer : public HTTPServer {
       const int32_t port, const bool reuse_port, const std::string& address,
       const std::string& header_forward_pattern, const int thread_cnt,
       const size_t max_input_size, const RestrictedFeatures& restricted_apis,
-      std::unique_ptr<HTTPServer>* http_server);
+      std::unique_ptr<HTTPServer>* http_server,
+      const OrcaMetricsOptions& orca_metrics_options = {});
 
   static TRITONSERVER_Error* Create(
       std::shared_ptr<TRITONSERVER_Server>& server,
@@ -395,17 +396,17 @@ class HTTPAPIServer : public HTTPServer {
         const MappingSchema* response_schema, bool streaming,
         const std::shared_ptr<TRITONSERVER_InferenceRequest>& triton_request,
         const std::shared_ptr<SharedMemoryManager>& shm_manager,
-        const size_t max_input_size)
+        const size_t max_input_size,
+        const OrcaMetricsOptions& orca_metrics_options)
         : InferRequestClass(
               server, req, response_compression_type, triton_request,
               shm_manager),
           request_schema_(request_schema), response_schema_(response_schema),
-          streaming_(streaming), max_input_size_(max_input_size)
+          streaming_(streaming), max_input_size_(max_input_size),
+          orca_metrics_options_(orca_metrics_options)
     {
     }
     virtual ~GenerateRequestClass();
-
-    TRITONSERVER_Server* EvHtpServer() const { return server_; }
 
     // [FIXME] Specialize response complete function for now, should have
     // been a dispatcher and call into object specific response function.
@@ -471,6 +472,7 @@ class HTTPAPIServer : public HTTPServer {
     const MappingSchema* response_schema_{nullptr};
     const bool streaming_{false};
     const size_t max_input_size_{0};
+    const OrcaMetricsOptions orca_metrics_options_;
     // Placeholder to completing response, this class does not own
     // the response.
     TRITONSERVER_InferenceResponse* triton_response_{nullptr};
@@ -522,7 +524,8 @@ class HTTPAPIServer : public HTTPServer {
       const int32_t port, const bool reuse_port, const std::string& address,
       const std::string& header_forward_pattern, const int thread_cnt,
       const size_t max_input_size = HTTP_DEFAULT_MAX_INPUT_SIZE,
-      const RestrictedFeatures& restricted_apis = {});
+      const RestrictedFeatures& restricted_apis = {},
+      const OrcaMetricsOptions& orca_metrics_options = {});
 
   virtual void Handle(evhtp_request_t* req) override;
   // [FIXME] extract to "infer" class
@@ -736,6 +739,7 @@ class HTTPAPIServer : public HTTPServer {
   }
   size_t max_input_size_;
   RestrictedFeatures restricted_apis_{};
+  const OrcaMetricsOptions orca_metrics_options_;
   bool RespondIfRestricted(
       evhtp_request_t* req, const Restriction& restriction);
 };
