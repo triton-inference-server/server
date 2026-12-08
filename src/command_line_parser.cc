@@ -26,6 +26,10 @@
 //
 
 #include "command_line_parser.h"
+
+#if defined(TRITON_ENABLE_HTTP) && defined(TRITON_ENABLE_METRICS)
+#include "orca_http.h"
+#endif
 constexpr const char* GLOBAL_OPTION_GROUP = "";
 
 #ifdef _WIN32
@@ -345,6 +349,9 @@ enum TritonOptionId {
   OPTION_METRICS_PORT,
   OPTION_METRICS_INTERVAL_MS,
   OPTION_METRICS_CONFIG,
+#ifdef TRITON_ENABLE_HTTP
+  OPTION_ORCA_METRICS_CONFIG,
+#endif  // TRITON_ENABLE_HTTP
 #endif  // TRITON_ENABLE_METRICS
 #ifdef TRITON_ENABLE_TRACING
   OPTION_TRACE_FILEPATH,
@@ -737,6 +744,12 @@ TritonParser::SetupOptions()
        "Specify a metrics-specific configuration setting. The format of this "
        "flag is --metrics-config=<setting>=<value>. It can be specified "
        "multiple times."});
+#ifdef TRITON_ENABLE_HTTP
+  metric_options_.push_back(
+      {OPTION_ORCA_METRICS_CONFIG, "orca-metrics-config", Option::ArgStr,
+       "Path to a JSON file mapping Prometheus gauges to HTTP ORCA named "
+       "metrics on the generation endpoints."});
+#endif  // TRITON_ENABLE_HTTP
 #endif  // TRITON_ENABLE_METRICS
 
 #ifdef TRITON_ENABLE_TRACING
@@ -1606,6 +1619,24 @@ TritonParser::Parse(int argc, char** argv)
           lparams.metrics_config_settings_.push_back(
               ParseMetricsConfigOption(optarg));
           break;
+#ifdef TRITON_ENABLE_HTTP
+        case OPTION_ORCA_METRICS_CONFIG: {
+          if (lparams.orca_metrics_options_.config) {
+            throw ParseException(
+                "--orca-metrics-config may only be specified once");
+          }
+          auto* err = OrcaMetricsConfig::Load(
+              optarg, &lparams.orca_metrics_options_.config);
+          if (err != nullptr) {
+            const std::string message = TRITONSERVER_ErrorMessage(err);
+            TRITONSERVER_ErrorDelete(err);
+            throw ParseException(
+                std::string("--orca-metrics-config '") + optarg +
+                "': " + message);
+          }
+          break;
+        }
+#endif  // TRITON_ENABLE_HTTP
 #endif  // TRITON_ENABLE_METRICS
 
 #ifdef TRITON_ENABLE_TRACING
@@ -1855,6 +1886,9 @@ TritonParser::Parse(int argc, char** argv)
 #endif  // TRITON_ENABLE_VERTEX_AI
 
 #ifdef TRITON_ENABLE_METRICS
+#ifdef TRITON_ENABLE_HTTP
+  lparams.orca_metrics_options_.enabled = lparams.allow_metrics_;
+#endif  // TRITON_ENABLE_HTTP
   lparams.allow_gpu_metrics_ &= lparams.allow_metrics_;
   lparams.allow_cpu_metrics_ &= lparams.allow_metrics_;
   // Set metrics_address to default if never specified

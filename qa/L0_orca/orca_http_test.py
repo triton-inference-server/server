@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# Copyright 2023-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -25,137 +25,439 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-import argparse
+"""Run the CPU ORCA suite, or pass a running model's /generate URL for the live check."""
+
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
 
 import requests
 
-
-# To run the test, have tritonserver running and run this script with the endpoint as a flag.
-#
-# Example:
-# ```
-# python3 orca_header_test.py http://localhost:8000/v2/models/ensemble/generate
-# ```
-def get_endpoint_header(url, data, request_header=None):
-    """
-    Sends a POST request to the given URL with the provided data and returns the value of the "endpoint-load-metrics" header,
-    or None if the request fails.
-    """
-    HEADER_KEY = "endpoint-load-metrics"
-    try:
-        response = None
-        if request_header:
-            response = requests.post(url, json=data, headers=request_header)
-        else:
-            response = requests.post(url, json=data)
-        response.raise_for_status()
-        return response.headers.get(HEADER_KEY, "")
-    except requests.exceptions.RequestException as e:
-        print(f"Error making request: {e}")
-        return None
+SERVER = os.environ.get("TRITONSERVER", "/opt/tritonserver/bin/tritonserver")
+HTTP_PORT = os.environ.get("HTTP_PORT", "8000")
+METRICS_PORT = os.environ.get("METRICS_PORT", "8002")
+HTTP_URL = f"http://localhost:{HTTP_PORT}"
+METRICS_URL = f"http://localhost:{METRICS_PORT}/metrics"
+FORMAT = "endpoint-load-metrics-format"
+HEADER = "endpoint-load-metrics"
+SOURCE = "orca_test_gauge"
+LABEL = 'worker}, "quoted"\\path\nnext'
 
 
-def parse_header_data(header, orca_format):
-    """
-    Parses the header data into a dictionary based on the given format.
-    """
-    METRIC_KEY = "named_metrics"
-    try:
-        if orca_format == "json":
-            # Parse the header in JSON format
-            data = json.loads(header.replace("JSON ", ""))
-            if METRIC_KEY in data:
-                return data[METRIC_KEY]
-            else:
-                print(f"No key '{METRIC_KEY}' in header data: {data}")
-                return None
-        elif orca_format == "text":
-            # Parse the header in TEXT format
-            data = {}
-            for key_value_pair in header.replace("TEXT ", "").split(", "):
-                key, value = key_value_pair.split("=")
-                if "." in key:
-                    prefix, nested_key = key.split(".", 1)
-                    if prefix == METRIC_KEY:
-                        data[nested_key] = float(value)
-            if not data:
-                print(f"Could not parse any keys from header: {header}")
-                return None
-            return data
-        else:
-            print(f"Invalid ORCA format: {orca_format}")
-            return None
-    except (json.JSONDecodeError, ValueError, KeyError):
-        print("Error: Invalid data in the header.")
-        return None
+# These names identify models in the test repository and in metric labels.
+# The fixtures exercise Triton scheduling, decoupled responses, and KV gauges.
+SINGLE_INSTANCE_MODEL = "python_single_instance"
+DECOUPLED_MODEL = "python_decoupled"
+KV_CACHE_METRICS_MODEL = "python_kv_cache_metrics"
 
 
-def check_for_keys(data, desired_keys, orca_format):
-    """
-    Checks if all desired keys are present in the given data dictionary.
-    """
-    if all(key in data for key in desired_keys):
-        print(
-            f"ORCA header present in {orca_format} format with kv_cache_utilization: {[f'{k}: {data[k]}' for k in desired_keys]}"
+def selector(source=SOURCE, **labels):
+    return {"source": source, "labels": labels, "aggregation": "single"}
+
+
+def post_generate(url, data, fmt, stream=False):
+    response = requests.post(
+        url,
+        json=data,
+        headers={FORMAT: fmt} if fmt is not None else {},
+        stream=stream,
+        timeout=15,
+    )
+    response.raise_for_status()
+    return response
+
+
+class OrcaTestCase(unittest.TestCase):
+    def parse_report(self, response, fmt):
+        prefix, payload = response.headers[HEADER].split(" ", 1)
+        self.assertEqual(prefix, fmt.upper())
+        if fmt == "json":
+            return json.loads(payload)
+        return {
+            key: float(value)
+            for key, value in (field.split("=") for field in payload.split(", "))
+        }
+
+    def assert_json_report(self, response, expected):
+        self.assertEqual(
+            self.parse_report(response, "json"), {"named_metrics": expected}
         )
-        return True
-    else:
-        print(f"Missing keys in header: {', '.join(set(desired_keys) - set(data))}")
-        return False
 
 
-def request_header(orca_format):
-    return {"endpoint-load-metrics-format": orca_format} if orca_format else None
+class OrcaConfigTest(OrcaTestCase):
+    @classmethod
+    def setUpClass(cls):
+        help_text = subprocess.run(
+            [SERVER, "--help"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=5,
+        ).stdout
+        cls.grpc_args = ["--allow-grpc=false"] if "--allow-grpc" in help_text else []
 
-
-def test_header_type(url, data, orca_format):
-    req_header = request_header(orca_format)
-    response_header = get_endpoint_header(args.url, TEST_DATA, req_header)
-
-    desired_keys = {
-        "kv_cache_utilization",
-        "max_token_capacity",
-    }  # Just the keys, no need to initialize with None
-
-    if response_header is None:
-        print(f"Request to endpoint: '{args.url}' failed.")
-        return False
-    elif response_header == "":
-        if orca_format:
-            print(
-                f"response header empty, endpoint-load-metrics-format={orca_format} is not a valid ORCA metric format"
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.repository = self.root / "models"
+        self.config = self.root / "orca.json"
+        for name in (SINGLE_INSTANCE_MODEL, DECOUPLED_MODEL, KV_CACHE_METRICS_MODEL):
+            model = self.repository / name
+            (model / "1").mkdir(parents=True)
+            shutil.copyfile(
+                Path(__file__).with_name("orca_test_model.py"), model / "1/model.py"
             )
-            return False
-        else:
-            # No request header set <=> no response header. Intended behavior.
-            print(f"response header empty, endpoint-load-metrics-format is not set")
-            return True
+            decoupled = "model_transaction_policy { decoupled: true }"
+            (model / "config.pbtxt").write_text(
+                f'name: "{name}"\nbackend: "python"\n'
+                'input [{ name: "text_input", data_type: TYPE_STRING, dims: [1] }]\n'
+                'output [{ name: "text_output", data_type: TYPE_STRING, dims: [1] }]\n'
+                "instance_group [{ kind: KIND_CPU, count: 1 }]\n"
+                + (decoupled if name == DECOUPLED_MODEL else "")
+            )
 
-    data = parse_header_data(response_header, orca_format)
-    if data:
-        return check_for_keys(data, desired_keys, orca_format)
-    else:
-        print(f"Unexpected response header value: {response_header}")
-        return False
+    def server_args(self):
+        return [
+            SERVER,
+            f"--model-repository={self.repository}",
+            f"--http-port={HTTP_PORT}",
+            f"--metrics-port={METRICS_PORT}",
+            *self.grpc_args,
+            "--exit-timeout-secs=2",
+            "--allow-gpu-metrics=false",
+            "--allow-cpu-metrics=false",
+        ]
+
+    @contextmanager
+    def server(self, mappings=None, extra_args=()):
+        args = self.server_args() + list(extra_args)
+        if mappings is not None:
+            self.config.write_text(
+                json.dumps({"orca": {"schema_version": 1, "named_metrics": mappings}})
+            )
+            args += [f"--orca-metrics-config={self.config}"]
+        # HTTP readiness can precede startup of the metrics listener.
+        ready_urls = [HTTP_URL + "/v2/health/ready"]
+        if "--allow-metrics=false" not in args:
+            ready_urls.append(METRICS_URL)
+        with tempfile.TemporaryFile(mode="w+") as log:
+            process = subprocess.Popen(args, stdout=log, stderr=log)
+            try:
+                for _ in range(300):
+                    if process.poll() is not None:
+                        break
+                    try:
+                        if all(requests.get(url, timeout=1).ok for url in ready_urls):
+                            break
+                    except requests.ConnectionError:
+                        pass
+                    time.sleep(0.1)
+                else:
+                    self.fail("Server did not become ready")
+                if process.poll() is not None:
+                    self.fail("Server exited during startup")
+                yield process
+            except BaseException:
+                log.seek(0)
+                print(log.read())
+                raise
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+
+    @staticmethod
+    def generate(name=SINGLE_INSTANCE_MODEL, fmt="json", text="request", stream=False):
+        endpoint = "generate_stream" if stream else "generate"
+        return post_generate(
+            f"{HTTP_URL}/v2/models/{name}/{endpoint}", {"text_input": text}, fmt, stream
+        )
+
+    def test_configured_reports(self):
+        mappings = {
+            "backend_gauge": selector(
+                model=SINGLE_INSTANCE_MODEL, version="1", worker=LABEL
+            ),
+            "ambiguous": selector(model=SINGLE_INSTANCE_MODEL),
+            "missing": selector(worker="absent"),
+            "wrong_version": selector(
+                model=SINGLE_INSTANCE_MODEL, version="2", worker=LABEL
+            ),
+            "engine_waiting": selector(
+                "nv_trt_llm_request_metrics",
+                model=KV_CACHE_METRICS_MODEL,
+                version="1",
+                request_type="waiting",
+            ),
+            "similar_name": selector(source="test_gauge"),
+            "counter": selector(source="orca_test_counter"),
+            "negative": selector(source="orca_test_invalid", kind="negative"),
+            "nonfinite": selector(source="orca_test_invalid", kind="infinite"),
+            "zero": selector(source="orca_test_invalid", kind="zero"),
+        }
+        with self.server(mappings):
+            metrics = requests.get(METRICS_URL, timeout=5).text
+            self.assertEqual(
+                sum(line.startswith(SOURCE + "{") for line in metrics.splitlines()),
+                2,
+            )
+            response = self.generate()
+            self.assertEqual(response.json()["text_output"], "response")
+            expected = {"backend_gauge": 1.25e-9, "engine_waiting": 12, "zero": 0}
+            self.assert_json_report(response, expected)
+            self.assertEqual(
+                self.parse_report(self.generate(fmt="text"), "text"),
+                {f"named_metrics.{key}": value for key, value in expected.items()},
+            )
+            for fmt in (None, "invalid"):
+                self.assertNotIn(HEADER, self.generate(fmt=fmt).headers)
+
+            with self.generate(name=DECOUPLED_MODEL, stream=True) as response:
+                self.assert_json_report(response, expected)
+                events = [
+                    json.loads(line.removeprefix("data: "))
+                    for line in response.iter_lines(decode_unicode=True)
+                    if line.startswith("data: ")
+                ]
+                self.assertEqual(
+                    [event["text_output"] for event in events], ["response"] * 2
+                )
+
+    def test_legacy_and_no_fallback(self):
+        extra_args = (
+            "--model-control-mode=explicit",
+            f"--load-model={KV_CACHE_METRICS_MODEL}",
+        )
+        with self.server(extra_args=extra_args):
+            response = self.generate(name=KV_CACHE_METRICS_MODEL)
+            self.assert_json_report(
+                response, {"kv_cache_utilization": 0.25, "max_token_capacity": 32}
+            )
+            self.assertEqual(
+                self.generate(name=KV_CACHE_METRICS_MODEL, fmt="text").headers[HEADER],
+                "TEXT named_metrics.kv_cache_utilization=0.250000, named_metrics.max_token_capacity=32",
+            )
+            self.assertNotIn(
+                HEADER, self.generate(name=KV_CACHE_METRICS_MODEL, fmt=None).headers
+            )
+        with self.server({"missing": selector()}, extra_args=extra_args):
+            self.assertNotIn(HEADER, self.generate(name=KV_CACHE_METRICS_MODEL).headers)
+
+    def test_pending_count(self):
+        source = "nv_inference_pending_request_count"
+        queued_sample = f'{source}{{model="{SINGLE_INSTANCE_MODEL}",version="1"}} 2'
+        with self.server(
+            {"pending": selector(source, model=SINGLE_INSTANCE_MODEL, version="1")},
+            extra_args=(
+                "--model-control-mode=explicit",
+                f"--load-model={SINGLE_INSTANCE_MODEL}",
+                f"--load-model={DECOUPLED_MODEL}",
+            ),
+        ), ThreadPoolExecutor(max_workers=3) as pool:
+            gate = self.root / "release"
+            started = self.root / "started"
+            try:
+                in_flight = pool.submit(self.generate, text=f"hold:{gate}")
+                for _ in range(100):
+                    if started.exists():
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(started.exists())
+                queued = [
+                    pool.submit(self.generate, text=f"hold:{gate}") for _ in range(2)
+                ]
+                for _ in range(100):
+                    metrics = requests.get(METRICS_URL, timeout=5).text
+                    self.assertNotIn("nv_trt_llm_kv_cache_block_metrics", metrics)
+                    if queued_sample in metrics.splitlines():
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail("Two requests did not enter the blocking model scheduler")
+                # Probe through an idle model while requests queue on the source model.
+                with self.generate(name=DECOUPLED_MODEL, stream=True) as response:
+                    self.assert_json_report(response, {"pending": 2})
+                    list(response.iter_lines())
+            finally:
+                gate.touch()
+            in_flight.result()
+            for request in queued:
+                request.result()
+            with self.generate(name=DECOUPLED_MODEL, stream=True) as response:
+                self.assert_json_report(response, {"pending": 0})
+                list(response.iter_lines())
+
+    def test_model_lifecycle(self):
+        mappings = {
+            "gauge": selector(model=SINGLE_INSTANCE_MODEL, version="1", worker=LABEL)
+        }
+        extra_args = (
+            "--model-control-mode=explicit",
+            f"--load-model={DECOUPLED_MODEL}",
+        )
+        with self.server(mappings, extra_args):
+            for action in ("initial", "load", "unload", "load"):
+                if action != "initial":
+                    response = requests.post(
+                        f"{HTTP_URL}/v2/repository/models/{SINGLE_INSTANCE_MODEL}/{action}",
+                        timeout=10,
+                    )
+                    response.raise_for_status()
+                if action == "unload":
+                    # The repository API acknowledges unload before model finalization.
+                    for _ in range(100):
+                        metrics = requests.get(METRICS_URL, timeout=5).text
+                        if SOURCE + "{" not in metrics:
+                            break
+                        time.sleep(0.05)
+                    else:
+                        self.fail("Backend gauge remained registered after unload")
+                with self.generate(name=DECOUPLED_MODEL, stream=True) as response:
+                    if action == "load":
+                        self.assert_json_report(response, {"gauge": 1.25e-9})
+                    else:
+                        self.assertNotIn(HEADER, response.headers)
+                    list(response.iter_lines())
+
+    def test_oversized_report(self):
+        mappings = {
+            f"gauge_{index:02}_" + "x" * 55: selector(worker=LABEL)
+            for index in range(64)
+        }
+        with self.server(mappings):
+            for fmt in ("json", "text"):
+                self.assertNotIn(HEADER, self.generate(fmt=fmt).headers)
+
+    def test_metrics_disabled(self):
+        with self.server({"gauge": selector(worker=LABEL)}, ("--allow-metrics=false",)):
+            self.assertNotIn(HEADER, self.generate().headers)
+
+    @unittest.skipUnless(os.environ.get("TORCHSCRIPT_MODEL"), "Set TORCHSCRIPT_MODEL")
+    def test_pytorch_infer(self):
+        model = self.repository / "pytorch_identity"
+        (model / "1").mkdir(parents=True)
+        shutil.copyfile(os.environ["TORCHSCRIPT_MODEL"], model / "1/model.pt")
+        (model / "config.pbtxt").write_text(
+            'platform: "pytorch_libtorch"\n'
+            'input [{ name: "INPUT__0", data_type: TYPE_FP32, dims: [1] }]\n'
+            'output [{ name: "OUTPUT__0", data_type: TYPE_FP32, dims: [1] }]\n'
+            "instance_group [{ kind: KIND_CPU, count: 1 }]\n"
+        )
+        with self.server({"gauge": selector(worker=LABEL)}):
+            response = requests.post(
+                f"{HTTP_URL}/v2/models/pytorch_identity/infer",
+                json={
+                    "inputs": [
+                        {
+                            "name": "INPUT__0",
+                            "datatype": "FP32",
+                            "shape": [1],
+                            "data": [42.5],
+                        }
+                    ]
+                },
+                headers={FORMAT: "json"},
+                timeout=10,
+            )
+            response.raise_for_status()
+            self.assertEqual(response.json()["outputs"][0]["data"], [42.5])
+            self.assertNotIn(HEADER, response.headers)
+
+    def test_invalid_config(self):
+        valid = json.dumps(
+            {"orca": {"schema_version": 1, "named_metrics": {"queue": selector()}}}
+        )
+        configs = [
+            ("{bad", "JSON"),
+            (
+                valid.replace('"schema_version": 1', '"schema_version": 2'),
+                "schema_version",
+            ),
+            (valid.replace('"single"', '"sum"'), "aggregation"),
+            (
+                json.dumps(
+                    {
+                        "orca": {
+                            "schema_version": 1,
+                            "named_metrics": {
+                                f"gauge_{index}": selector() for index in range(65)
+                            },
+                        }
+                    }
+                ),
+                "1 to 64",
+            ),
+            (valid.replace('"queue"', '"a,b"'), "a,b"),
+            (valid.replace('"queue"', '"' + "a" * 65 + '"'), "name"),
+            (
+                valid.replace(
+                    '"queue":', f'"queue": {json.dumps(selector())}, "queue":'
+                ),
+                "duplicate",
+            ),
+            (valid.replace('"labels": {}', '"labels": {"version": 1}'), "version"),
+            (valid.replace('"labels": {}', '"labels": {}, "extra": true'), "extra"),
+        ]
+        for config, diagnostic in configs:
+            with self.subTest(diagnostic=diagnostic):
+                self.config.write_text(config)
+                result = subprocess.run(
+                    self.server_args() + [f"--orca-metrics-config={self.config}"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                error = result.stdout.strip().splitlines()[-1]
+                self.assertIn("orca-metrics-config", error)
+                self.assertIn(diagnostic, error)
+
+
+class OrcaLiveTest(OrcaTestCase):
+    url = None
+
+    def test_legacy_report(self):
+        if self.url is None:
+            self.skipTest("Pass the running model's /generate URL")
+        data = {
+            "text_input": "hello world",
+            "max_tokens": 20,
+            "bad_words": "",
+            "stop_words": "",
+        }
+        expected = {"kv_cache_utilization", "max_token_capacity"}
+        for fmt in ("json", "text", None):
+            with self.subTest(format=fmt):
+                response = post_generate(self.url, data, fmt)
+                if fmt is None:
+                    self.assertNotIn(HEADER, response.headers)
+                else:
+                    report = self.parse_report(response, fmt)
+                    if fmt == "json":
+                        self.assertLessEqual(expected, report["named_metrics"].keys())
+                    else:
+                        self.assertLessEqual(
+                            {f"named_metrics.{key}" for key in expected}, report.keys()
+                        )
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Make a POST request to generate endpoint to test the ORCA metrics header."
-    )
-    parser.add_argument("url", help="The model URL to send the request to.")
-    args = parser.parse_args()
-    TEST_DATA = json.loads(
-        '{"text_input": "hello world", "max_tokens": 20, "bad_words": "", "stop_words": ""}'
-    )
-    passed = True
-
-    for format in ["json", "text", None]:
-        print("Checking response header for ORCA format:", format)
-        if not test_header_type(args.url, TEST_DATA, format):
-            print("FAIL on format:", format)
-            passed = False
-
-    sys.exit(0 if passed else 1)
+    # Preserve the URL-only invocation used by the TensorRT-LLM QA launcher.
+    if len(sys.argv) > 1 and sys.argv[1].startswith(("http://", "https://")):
+        OrcaLiveTest.url = sys.argv.pop(1)
+        sys.argv.append("OrcaLiveTest")
+    unittest.main()

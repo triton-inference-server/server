@@ -1,4 +1,4 @@
-// Copyright 2020-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -25,43 +25,46 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #pragma once
 
+#include <evhtp/evhtp.h>
+
+#include <map>
+#include <memory>
 #include <string>
-#include <unordered_map>
+#include <string_view>
 #include <vector>
 
-#include "http_server.h"
+#include "triton/core/tritonserver.h"
 
-#define ENDPOINT_LOAD_METRICS_TYPE "endpoint-load-metrics-format"
-#define ENDPOINT_LOAD_METRICS_NAME "endpoint-load-metrics"
-#define KV_CACHE_BLOCK_METRICS_FAMILY "nv_trt_llm_kv_cache_block_metrics"
-#define KV_CACHE_BLOCK_TYPE "kv_cache_block_type"
-#define KV_CACHE_BLOCK_TYPE_TOKENS_PER "tokens_per"
-#define KV_CACHE_BLOCK_TYPE_USED "used"
-#define KV_CACHE_BLOCK_TYPE_MAX "max"
-#define KV_CACHE_UTIL_KEY "kv_cache_utilization"
-#define MAX_TOKEN_CAPACITY_KEY "max_token_capacity"
-#define NAMED_METRICS "named_metrics"
+namespace triton { namespace server {
 
-struct PromMetric {
-  std::unordered_map<std::string, std::string> labels;
-  double value;
+constexpr char ENDPOINT_LOAD_METRICS_TYPE[] = "endpoint-load-metrics-format";
+
+class OrcaMetricsConfig {
+ public:
+  static TRITONSERVER_Error* Load(
+      const std::string& path,
+      std::shared_ptr<const OrcaMetricsConfig>* config);
+
+  std::string Report(std::string_view snapshot, std::string_view format) const;
+
+ private:
+  struct Selector {
+    std::string output_name;
+    std::map<std::string, std::string> labels;
+    size_t index;
+  };
+
+  std::map<std::string, std::vector<Selector>, std::less<>> selectors_;
+  size_t count_{0};
 };
 
-// function with logic to pull the KV-cache metrics for the inference
-// response header
+struct OrcaMetricsOptions {
+  std::shared_ptr<const OrcaMetricsConfig> config;
+  bool enabled{true};
+};
+
 void SetEndpointLoadMetricsHeader(
-    evhtp_request_t* req, const char* orca_metric_format,
-    TRITONSERVER_Server* server);
-// Helper function to get the KV-cache utilization metrics for the
-// inference response header
-std::string ExtractKVMetrics(
-    const std::string& prometheus_metrics, const std::string& orca_type);
-// Generates a metric struct for a given family with a map of labels and a
-// value
-std::vector<PromMetric> MetricFamilyExtractor(
-    const std::string& input, const std::string& metricFamily);
-// Creates a header string in the the proper reporting format for provided
-// KV-cache metrics.
-std::string OrcaKVMetricHeader(
-    const std::string& reporting_format,
-    const std::unordered_map<std::string, double> metrics);
+    evhtp_request_t* req, std::string_view format, TRITONSERVER_Server* server,
+    const OrcaMetricsOptions& options);
+
+}}  // namespace triton::server
