@@ -42,8 +42,13 @@ class TritonPythonModel:
         )
         self.metrics = []
         self.families = []
+        labels = {"model": self.name, "version": args["model_version"]}
+        if self.name in ("python_single_instance", "python_decoupled"):
+            value = int(args["model_version"])
+            if self.decoupled:
+                value += 10
+            self.register("orca_test_shared_gauge", [(labels, value)])
         if self.name == "python_single_instance":
-            labels = {"model": self.name, "version": args["model_version"]}
             self.register(
                 "orca_test_gauge",
                 [
@@ -114,18 +119,21 @@ class TritonPythonModel:
     def execute(self, requests):
         responses = []
         for request in requests:
-            if self.decoupled:
-                sender = request.get_response_sender()
-                sender.send(self.response())
-                sender.send(
-                    self.response(), flags=pb_utils.TRITONSERVER_RESPONSE_COMPLETE_FINAL
-                )
-                continue
             text = (
                 pb_utils.get_input_tensor_by_name(request, "text_input")
                 .as_numpy()[0]
                 .decode()
             )
+            if self.decoupled:
+                sender = request.get_response_sender()
+                if text == "final_only":
+                    sender.send(flags=pb_utils.TRITONSERVER_RESPONSE_COMPLETE_FINAL)
+                    continue
+                sender.send(self.response())
+                sender.send(
+                    self.response(), flags=pb_utils.TRITONSERVER_RESPONSE_COMPLETE_FINAL
+                )
+                continue
             if text.startswith("hold:"):
                 gate = Path(text.removeprefix("hold:"))
                 gate.with_name("started").touch()

@@ -4518,7 +4518,8 @@ HTTPAPIServer::GenerateRequestClass::StartResponse(
   if (format != nullptr && format->val != nullptr) {
     SetEndpointLoadMetricsHeader(
         req, format->val, infer_request->server_,
-        infer_request->orca_metrics_options_);
+        infer_request->orca_metrics_options_,
+        infer_request->orca_model_ ? &*infer_request->orca_model_ : nullptr);
   }
 #endif  // TRITON_ENABLE_METRICS
 
@@ -4630,12 +4631,22 @@ HTTPAPIServer::GenerateRequestClass::FinalizeResponse(
   int64_t model_version;
   RETURN_IF_ERR(TRITONSERVER_InferenceResponseModel(
       response, &model_name, &model_version));
+  const auto version = std::to_string(model_version);
+#ifdef TRITON_ENABLE_METRICS
+  // Capture the identity before the first callback queues StartResponse.
+  // The response API does not expose the model namespace.
+  if (response_count_.load(std::memory_order_relaxed) == 0 &&
+      orca_metrics_options_.config && orca_metrics_options_.enabled &&
+      orca_metrics_options_.config->HasRequestScopedSelectors() &&
+      !orca_metrics_options_.model_namespacing && model_name[0] != '\0' &&
+      model_version >= 0) {
+    orca_model_.emplace(OrcaModelIdentity{model_name, version});
+  }
+#endif  // TRITON_ENABLE_METRICS
   triton_outputs.emplace(
       "model_name", TritonOutput(TritonOutput::Type::RESERVED, model_name));
   triton_outputs.emplace(
-      "model_version",
-      TritonOutput(
-          TritonOutput::Type::RESERVED, std::to_string(model_version)));
+      "model_version", TritonOutput(TritonOutput::Type::RESERVED, version));
 
   // If the response has any parameters, convert them to JSON.
   uint32_t parameter_count;

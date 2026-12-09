@@ -32,6 +32,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <string>
 #include <thread>
@@ -473,6 +474,7 @@ class HTTPAPIServer : public HTTPServer {
     const bool streaming_{false};
     const size_t max_input_size_{0};
     const OrcaMetricsOptions orca_metrics_options_;
+    std::optional<OrcaModelIdentity> orca_model_;
     // Placeholder to completing response, this class does not own
     // the response.
     TRITONSERVER_InferenceResponse* triton_response_{nullptr};
