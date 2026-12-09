@@ -39,32 +39,46 @@ namespace triton { namespace server {
 
 constexpr char ENDPOINT_LOAD_METRICS_TYPE[] = "endpoint-load-metrics-format";
 
+struct OrcaModelIdentity {
+  std::string name;
+  std::string version;
+};
+
 class OrcaMetricsConfig {
  public:
   static TRITONSERVER_Error* Load(
       const std::string& path,
       std::shared_ptr<const OrcaMetricsConfig>* config);
 
-  std::string Report(std::string_view snapshot, std::string_view format) const;
+  std::string Report(
+      std::string_view snapshot, std::string_view format,
+      const OrcaModelIdentity* model) const;
+  bool HasRequestScopedSelectors() const
+  {
+    return has_request_scoped_selectors_;
+  }
 
  private:
   struct Selector {
     std::string output_name;
     std::map<std::string, std::string> labels;
     size_t index;
+    bool request_scoped;
   };
 
   std::map<std::string, std::vector<Selector>, std::less<>> selectors_;
   size_t count_{0};
+  bool has_request_scoped_selectors_{false};
 };
 
 struct OrcaMetricsOptions {
   std::shared_ptr<const OrcaMetricsConfig> config;
   bool enabled{true};
+  bool model_namespacing{false};
 };
 
 void SetEndpointLoadMetricsHeader(
     evhtp_request_t* req, std::string_view format, TRITONSERVER_Server* server,
-    const OrcaMetricsOptions& options);
+    const OrcaMetricsOptions& options, const OrcaModelIdentity* model);
 
 }}  // namespace triton::server

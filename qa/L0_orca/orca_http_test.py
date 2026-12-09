@@ -59,8 +59,11 @@ DECOUPLED_MODEL = "python_decoupled"
 KV_CACHE_METRICS_MODEL = "python_kv_cache_metrics"
 
 
-def selector(source=SOURCE, **labels):
-    return {"source": source, "labels": labels, "aggregation": "single"}
+def selector(source=SOURCE, *, scope=None, **labels):
+    mapping = {"source": source, "labels": labels, "aggregation": "single"}
+    if scope is not None:
+        mapping["scope"] = scope
+    return mapping
 
 
 def post_generate(url, data, fmt, stream=False):
@@ -180,10 +183,20 @@ class OrcaConfigTest(OrcaTestCase):
                         process.wait()
 
     @staticmethod
-    def generate(name=SINGLE_INSTANCE_MODEL, fmt="json", text="request", stream=False):
+    def generate(
+        name=SINGLE_INSTANCE_MODEL,
+        fmt="json",
+        text="request",
+        stream=False,
+        version=None,
+    ):
         endpoint = "generate_stream" if stream else "generate"
+        model = f"{name}/versions/{version}" if version is not None else name
         return post_generate(
-            f"{HTTP_URL}/v2/models/{name}/{endpoint}", {"text_input": text}, fmt, stream
+            f"{HTTP_URL}/v2/models/{model}/{endpoint}",
+            {"text_input": text},
+            fmt,
+            stream,
         )
 
     def test_configured_reports(self):
@@ -235,6 +248,84 @@ class OrcaConfigTest(OrcaTestCase):
                 self.assertEqual(
                     [event["text_output"] for event in events], ["response"] * 2
                 )
+
+    def test_request_model_scope(self):
+        model = self.repository / SINGLE_INSTANCE_MODEL
+        shutil.copytree(model / "1", model / "2")
+        with (model / "config.pbtxt").open("a") as config:
+            config.write("version_policy { all {} }\n")
+
+        shared_source = "orca_test_shared_gauge"
+        scoped = "request_model"
+        mappings = {
+            "shared": {"source": shared_source, "scope": scoped},
+            "python_gauge": selector(scope=scoped, worker=LABEL),
+            "engine_waiting": selector(
+                "nv_trt_llm_request_metrics", scope=scoped, request_type="waiting"
+            ),
+            "version_one": selector(shared_source, scope=scoped, version="1"),
+            "only_single_instance": selector(
+                shared_source, scope=scoped, model=SINGLE_INSTANCE_MODEL
+            ),
+            "ambiguous": selector(scope=scoped),
+            "unlabeled": selector("orca_test_invalid", scope=scoped, kind="zero"),
+            "fixed": selector("orca_test_invalid", scope="fixed", kind="zero"),
+        }
+        with self.server(mappings):
+            cases = (
+                (
+                    SINGLE_INSTANCE_MODEL,
+                    1,
+                    False,
+                    {
+                        "shared": 1,
+                        "python_gauge": 1.25e-9,
+                        "version_one": 1,
+                        "only_single_instance": 1,
+                    },
+                ),
+                (
+                    SINGLE_INSTANCE_MODEL,
+                    None,
+                    False,
+                    {"shared": 2, "python_gauge": 1.25e-9, "only_single_instance": 2},
+                ),
+                (DECOUPLED_MODEL, None, True, {"shared": 11, "version_one": 11}),
+                (KV_CACHE_METRICS_MODEL, None, False, {"engine_waiting": 12}),
+            )
+            for name, version, stream, expected in cases:
+                expected = {**expected, "fixed": 0}
+                for fmt in ("json", "text"):
+                    with self.subTest(model=name, version=version, format=fmt):
+                        with self.generate(
+                            name=name, fmt=fmt, version=version, stream=stream
+                        ) as response:
+                            if fmt == "json":
+                                self.assert_json_report(response, expected)
+                            else:
+                                self.assertEqual(
+                                    self.parse_report(response, fmt),
+                                    {
+                                        f"named_metrics.{key}": value
+                                        for key, value in expected.items()
+                                    },
+                                )
+                            if stream:
+                                self.assertTrue(response.content)
+
+            with self.generate(
+                name=DECOUPLED_MODEL, text="final_only", stream=True
+            ) as response:
+                self.assert_json_report(response, {"fixed": 0})
+                self.assertEqual(response.content, b"")
+
+    def test_request_model_scope_with_namespacing(self):
+        mappings = {
+            "scoped": selector(scope="request_model", worker=LABEL),
+            "fixed": selector(worker=LABEL),
+        }
+        with self.server(mappings, ("--model-namespacing=true",)):
+            self.assert_json_report(self.generate(), {"fixed": 1.25e-9})
 
     def test_legacy_and_no_fallback(self):
         extra_args = (
@@ -341,6 +432,32 @@ class OrcaConfigTest(OrcaTestCase):
             for fmt in ("json", "text"):
                 self.assertNotIn(HEADER, self.generate(fmt=fmt).headers)
 
+    def test_header_limit_applied_after_request_model_filter(self):
+        mappings = {}
+        for model in (SINGLE_INSTANCE_MODEL, KV_CACHE_METRICS_MODEL):
+            for index in range(32):
+                name = f"{model}_{index:02}".ljust(64, "x")
+                mappings[name] = selector(
+                    "orca_test_shared_gauge"
+                    if model == SINGLE_INSTANCE_MODEL
+                    else "nv_trt_llm_request_metrics",
+                    scope="request_model",
+                    model=model,
+                )
+        with self.server(mappings):
+            for model, value in (
+                (SINGLE_INSTANCE_MODEL, 1),
+                (KV_CACHE_METRICS_MODEL, 12),
+            ):
+                expected = {
+                    name: value for name in mappings if name.startswith(f"{model}_")
+                }
+                self.assert_json_report(self.generate(name=model), expected)
+                self.assertEqual(
+                    self.parse_report(self.generate(name=model, fmt="text"), "text"),
+                    {f"named_metrics.{key}": value for key, value in expected.items()},
+                )
+
     def test_metrics_disabled(self):
         with self.server({"gauge": selector(worker=LABEL)}, ("--allow-metrics=false",)):
             self.assertNotIn(HEADER, self.generate().headers)
@@ -387,6 +504,8 @@ class OrcaConfigTest(OrcaTestCase):
                 "schema_version",
             ),
             (valid.replace('"single"', '"sum"'), "aggregation"),
+            (valid.replace('"labels": {}', '"scope": "instance"'), "scope"),
+            (valid.replace('"labels": {}', '"scope": true'), "scope"),
             (
                 json.dumps(
                     {

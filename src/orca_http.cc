@@ -69,6 +69,14 @@ FindLabel(const Labels& labels, std::string_view name)
   });
 }
 
+bool
+MatchesLabel(
+    const Labels& labels, std::string_view name, std::string_view value)
+{
+  const auto label = FindLabel(labels, name);
+  return label != labels.end() && label->second == value;
+}
+
 TRITONSERVER_Error*
 ConfigError(const std::string& message)
 {
@@ -309,7 +317,8 @@ OrcaMetricsConfig::Load(
     JsonValue mapping;
     std::string source;
     RETURN_IF_ERR(named_metrics.MemberAsObject(name.c_str(), &mapping));
-    RETURN_IF_ERR(CheckFields(mapping, {"source", "labels", "aggregation"}));
+    RETURN_IF_ERR(
+        CheckFields(mapping, {"source", "labels", "aggregation", "scope"}));
     RETURN_MSG_IF_ERR(
         mapping.MemberAsString("source", &source), "source for '" + name + "'");
     if (!re2::RE2::FullMatch(source, source_pattern)) {
@@ -324,7 +333,17 @@ OrcaMetricsConfig::Load(
         return ConfigError("aggregation for '" + name + "' must be single");
       }
     }
-    Selector selector{name, {}, result->count_++};
+    std::string scope = "fixed";
+    if (mapping.Find("scope")) {
+      RETURN_MSG_IF_ERR(
+          mapping.MemberAsString("scope", &scope), "scope for '" + name + "'");
+      if (scope != "fixed" && scope != "request_model") {
+        return ConfigError(
+            "scope for '" + name + "' must be fixed or request_model");
+      }
+    }
+    Selector selector{name, {}, result->count_++, scope == "request_model"};
+    result->has_request_scoped_selectors_ |= selector.request_scoped;
     if (mapping.Find("labels")) {
       JsonValue labels;
       std::vector<std::string> keys;
@@ -353,7 +372,8 @@ OrcaMetricsConfig::Load(
 
 std::string
 OrcaMetricsConfig::Report(
-    std::string_view snapshot, std::string_view format) const
+    std::string_view snapshot, std::string_view format,
+    const OrcaModelIdentity* model) const
 {
   struct Match {
     size_t count{0};
@@ -378,14 +398,18 @@ OrcaMetricsConfig::Report(
       }
       double value = 0;
       const bool valid = ParseValue(line, &value);
+      const bool matches_request_model =
+          model != nullptr && MatchesLabel(labels, "model", model->name) &&
+          MatchesLabel(labels, "version", model->version);
       for (const auto& selector : family->second) {
-        const auto matches_label = [&labels](const auto& filter) {
-          const auto label = FindLabel(labels, filter.first);
-          return label != labels.end() && label->second == filter.second;
-        };
+        if (selector.request_scoped && !matches_request_model) {
+          continue;
+        }
         if (std::all_of(
                 selector.labels.begin(), selector.labels.end(),
-                matches_label)) {
+                [&labels](const auto& filter) {
+                  return MatchesLabel(labels, filter.first, filter.second);
+                })) {
           auto& match = matches[selector.index];
           ++match.count;
           match.value = value;
@@ -403,6 +427,9 @@ OrcaMetricsConfig::Report(
   for (const auto& [source, selectors] : selectors_) {
     for (const auto& selector : selectors) {
       const auto& match = matches[selector.index];
+      if (selector.request_scoped && match.count == 0) {
+        continue;
+      }
       if (match.count != 1 || !match.valid) {
         omitted = &selector;
         ++omitted_count;
@@ -444,7 +471,7 @@ OrcaMetricsConfig::Report(
 void
 SetEndpointLoadMetricsHeader(
     evhtp_request_t* req, std::string_view format, TRITONSERVER_Server* server,
-    const OrcaMetricsOptions& options)
+    const OrcaMetricsOptions& options, const OrcaModelIdentity* model)
 {
   if (format != "text" && format != "json") {
     return;
@@ -472,8 +499,9 @@ SetEndpointLoadMetricsHeader(
   }
 
   const std::string_view snapshot(base, size);
-  const auto report = options.config ? options.config->Report(snapshot, format)
-                                     : LegacyReport(snapshot, format);
+  const auto report = options.config
+                          ? options.config->Report(snapshot, format, model)
+                          : LegacyReport(snapshot, format);
   if (!report.empty()) {
     evhtp_headers_add_header(
         req->headers_out,

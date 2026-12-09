@@ -454,7 +454,7 @@ Prometheus gauges to ORCA named metrics for `/generate` and
     "named_metrics": {
       "triton_pending_requests": {
         "source": "nv_inference_pending_request_count",
-        "labels": {"model": "my_model", "version": "1"},
+        "scope": "request_model",
         "aggregation": "single"
       }
     }
@@ -471,18 +471,25 @@ endpoint-load-metrics: TEXT named_metrics.triton_pending_requests=2
 ```
 
 `source` is the exact Prometheus metric name. Optional `labels` match
-case-sensitive string values and allow additional labels on the sample. The
-labels are fixed for every request. To select a model version or an ensemble
-component, specify its labels in the configuration. `single` is the default
-and only supported aggregation and requires exactly one matching gauge sample
-with a finite, nonnegative value.
+case-sensitive string values and allow additional labels on the sample.
+`scope` controls which metrics Triton includes in the ORCA report.
 
-Duplicate names, unknown fields, and
-unsupported aggregation modes cause startup to fail. Missing, ambiguous, or
-invalid samples are omitted from the report. Triton omits the header when
-metrics are disabled, all mappings are omitted, or the header value exceeds
-4096 bytes. Inference continues in each case. Starting without the config flag
-falls back to legacy KV cache only implementation.
+- `request_model` returns only matching metrics for the model and version
+  that served the request.
+- `fixed` (default) returns all metrics that match their configured mappings,
+  regardless of which model served the request. Use it for server-wide gauges
+  or metrics from a specific ensemble component.
+
+Triton omits `request_model` mappings when the model identity is unavailable
+or model namespacing is enabled.
+
+`single` is the default and only supported aggregation. It requires exactly
+one matching gauge sample with a finite, nonnegative value. Duplicate names,
+unknown fields, and unsupported scope or aggregation values cause startup to
+fail. Triton omits missing, ambiguous, or invalid samples. It also omits the header
+when metrics are disabled, all mappings are omitted, or the filtered header
+value exceeds 4096 bytes. Inference continues in each case. Starting without
+the config flag uses the legacy KV-cache report.
 
 For a blocking model such as native PyTorch, `nv_inference_pending_request_count`
 measures requests still waiting in Triton's scheduler. Asynchronous LLM backends

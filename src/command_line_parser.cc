@@ -1888,6 +1888,8 @@ TritonParser::Parse(int argc, char** argv)
 #ifdef TRITON_ENABLE_METRICS
 #ifdef TRITON_ENABLE_HTTP
   lparams.orca_metrics_options_.enabled = lparams.allow_metrics_;
+  lparams.orca_metrics_options_.model_namespacing =
+      lparams.enable_model_namespacing_;
 #endif  // TRITON_ENABLE_HTTP
   lparams.allow_gpu_metrics_ &= lparams.allow_metrics_;
   lparams.allow_cpu_metrics_ &= lparams.allow_metrics_;
