@@ -1522,6 +1522,20 @@ RUN apt-get update \\
             virtualenv \\
       && rm -rf /var/lib/apt/lists/*
 """
+    if "tensorrt" in backends:
+        if target_platform() == "rhel":
+            df += """
+# ICU, which some TensorRT Model Connect families in the tensorrt backend link
+RUN yum install -y libicu
+"""
+        else:
+            df += """
+# ICU, which some TensorRT Model Connect families in the tensorrt backend link
+RUN apt-get update \\
+      && apt-get install -y --no-install-recommends \\
+            libicu74 \\
+      && rm -rf /var/lib/apt/lists/*
+"""
     if "tensorrtllm" in backends or "vllm" in backends:
         df += """
 ENV TRITON_CUDACRT_PATH=/usr/local/cuda/include \\
