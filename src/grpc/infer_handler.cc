@@ -215,8 +215,8 @@ SetInferenceRequestMetadata(
 
   uint32_t flags = 0;
   // Use key order to keep validation errors independent of the map's address.
-  using Parameter =
-      ::google::protobuf::Map<std::string, inference::InferParameter>::value_type;
+  using Parameter = ::google::protobuf::Map<
+      std::string, inference::InferParameter>::value_type;
   constexpr size_t kInlineParameterCapacity = 8;
 
   const auto& parameters = request.parameters();
@@ -231,9 +231,9 @@ SetInferenceRequestMetadata(
   for (const auto& entry : parameters) {
     *end++ = &entry;
   }
-  std::sort(
-      begin, end,
-      [](const auto* lhs, const auto* rhs) { return lhs->first < rhs->first; });
+  std::sort(begin, end, [](const auto* lhs, const auto* rhs) {
+    return lhs->first < rhs->first;
+  });
   for (auto it = begin; it != end; ++it) {
     const auto& param = **it;
     if (param.first.compare("sequence_id") == 0) {
