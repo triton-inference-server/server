@@ -499,3 +499,5 @@ separate output names. For example, TensorRT-LLM C++ inflight backend versions
 that export `nv_trt_llm_request_metrics` report active minus scheduled requests
 for the `request_type: waiting` series. Use the `model` and `version` labels
 observed in `/metrics`.
+
+Configured ORCA metrics are currently supported on Triton’s native HTTP `/generate` and `/generate_stream` endpoints. SageMaker `/invocations` and Triton `/infer` endpoints are still a WIP.
