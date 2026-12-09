@@ -36,36 +36,60 @@ SERVER_LOG="./env_server.log"
 
 RET=0
 
+# The conda env below must use the image's default Python, which the default
+# Python backend stub is built against (3.12 on Ubuntu 24.04, 3.14 on 26.04).
+# Read it before install_conda puts conda's own python3 on the PATH.
+PYTHON_ENV_VERSION=${PYTHON_ENV_VERSION:-$(python3 -c 'import sys; print(sys.version_info.minor)')}
+PY_VERSION="3.${PYTHON_ENV_VERSION}"
+PY_NAME="python_3_${PYTHON_ENV_VERSION}"
+
+# The image puts the DALI wheel directory on PYTHONPATH, and on Ubuntu 26.04
+# that directory also holds numpy. Python backend stubs inherit PYTHONPATH, so
+# DALI's numpy would shadow the one in the execution env and the version
+# checks below would report it. Start the server without that directory; the
+# aws CLI below still needs it for its own dependencies.
+SERVER_PYTHONPATH=$(tr ':' '\n' <<< "${PYTHONPATH:-}" | grep -v '/backends/dali/wheel' | paste -sd: -)
+
 rm -fr ./models
 rm -rf *.tar.gz
 install_build_deps
 install_conda
 
 # Test conda env without custom Python backend stub. This environment should
-# always use the default Python version shipped in the container, which is
-# 3.12 -- nothing below that is supported.
-path_to_conda_pack='$$TRITON_MODEL_DIRECTORY/python_3_12_environment.tar.gz'
-create_conda_env "3.12" "python-3-12"
-conda install -c conda-forge libstdcxx-ng=14 -y
-TORCH_VERSION="2.8.0"
-conda install numpy=1.26.4 -y
+# always use the default Python version shipped in the container -- nothing
+# below 3.12 is supported. numpy 1.26 and PyTorch 2.8 have no Python 3.13+
+# builds, and a Python 3.14 env already pulls in libstdc++ 15, so pinning 14
+# there would downgrade it.
+if [[ ${PYTHON_ENV_VERSION} -lt 13 ]]; then
+    LIBSTDCXX_VERSION="14"
+    NUMPY_VERSION="1.26.4"
+    TORCH_VERSION="2.8.0"
+else
+    LIBSTDCXX_VERSION="15"
+    NUMPY_VERSION="2.5.4"
+    TORCH_VERSION="2.14.1"
+fi
+path_to_conda_pack="\$\$TRITON_MODEL_DIRECTORY/${PY_NAME}_environment.tar.gz"
+create_conda_env "${PY_VERSION}" "python-3-${PYTHON_ENV_VERSION}"
+conda install -c conda-forge libstdcxx-ng=${LIBSTDCXX_VERSION} -y
+conda install numpy=${NUMPY_VERSION} -y
 if [[ ${TRITON_RHEL} -eq "1" ]] && grep -qE 'rhel|centos|fedora' /etc/os-release; then
     TORCH_VERISON="2.17.0"
 fi
 conda install pytorch=${TORCH_VERSION} -y
-PY312_VERSION_STRING="Python version is 3.12, NumPy version is 1.26.4, and PyTorch version is ${TORCH_VERSION}"
-conda pack -o python3.12.tar.gz
-mkdir -p models/python_3_12/1/
-cp ../../python_models/python_version/config.pbtxt ./models/python_3_12
-cp python3.12.tar.gz models/python_3_12/python_3_12_environment.tar.gz
-(cd models/python_3_12 && \
-          sed -i "s/^name:.*/name: \"python_3_12\"/" config.pbtxt && \
+PY_VERSION_STRING="Python version is ${PY_VERSION}, NumPy version is ${NUMPY_VERSION}, and PyTorch version is ${TORCH_VERSION}"
+conda pack -o python${PY_VERSION}.tar.gz
+mkdir -p models/${PY_NAME}/1/
+cp ../../python_models/python_version/config.pbtxt ./models/${PY_NAME}
+cp python${PY_VERSION}.tar.gz models/${PY_NAME}/${PY_NAME}_environment.tar.gz
+(cd models/${PY_NAME} && \
+          sed -i "s/^name:.*/name: \"${PY_NAME}\"/" config.pbtxt && \
           echo "parameters: {key: \"EXECUTION_ENV_PATH\", value: {string_value: \"$path_to_conda_pack\"}}" >> config.pbtxt)
-cp ../../python_models/python_version/model.py ./models/python_3_12/1/
+cp ../../python_models/python_version/model.py ./models/${PY_NAME}/1/
 conda deactivate
 rm -rf ./miniconda
 
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -75,7 +99,7 @@ fi
 kill_server
 
 set +e
-for EXPECTED_VERSION_STRING in "$PY312_VERSION_STRING"; do
+for EXPECTED_VERSION_STRING in "$PY_VERSION_STRING"; do
     grep "$EXPECTED_VERSION_STRING" $SERVER_LOG
     if [ $? -ne 0 ]; then
         cat $SERVER_LOG
@@ -88,7 +112,7 @@ done
 # NOTE: In certain pybind versions, the locale settings may not be propagated from parent to
 #       stub processes correctly. See https://github.com/triton-inference-server/python_backend/pull/260.
 export LC_ALL=INVALID
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -111,7 +135,7 @@ rm $SERVER_LOG
 # NOTE: In certain pybind versions, the locale settings may not be propagated from parent to
 #       stub processes correctly. See https://github.com/triton-inference-server/python_backend/pull/260.
 export LC_ALL=C.UTF-8
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -133,7 +157,7 @@ rm $SERVER_LOG
 
 ## Test re-extraction of environment.
 SERVER_ARGS="--model-repository=`pwd`/models --log-verbose=1 --model-control-mode=explicit"
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -141,20 +165,20 @@ if [ "$SERVER_PID" == "0" ]; then
 fi
 
 # The environment should be extracted
-curl -v -X POST localhost:8000/v2/repository/models/python_3_12/load
-touch -m models/python_3_12/1/model.py
+curl -v -X POST localhost:8000/v2/repository/models/${PY_NAME}/load
+touch -m models/${PY_NAME}/1/model.py
 # The environment should not be re-extracted
-curl -v -X POST localhost:8000/v2/repository/models/python_3_12/load
-touch -m models/python_3_12/python_3_12_environment.tar.gz
+curl -v -X POST localhost:8000/v2/repository/models/${PY_NAME}/load
+touch -m models/${PY_NAME}/${PY_NAME}_environment.tar.gz
 # The environment should be re-extracted
-curl -v -X POST localhost:8000/v2/repository/models/python_3_12/load
+curl -v -X POST localhost:8000/v2/repository/models/${PY_NAME}/load
 
 kill_server
 
 set +e
 
-PY312_ENV_EXTRACTION="Extracting Python execution env"
-if [ `grep -c "${PY312_ENV_EXTRACTION}" ${SERVER_LOG}` != "2" ]; then
+ENV_EXTRACTION="Extracting Python execution env"
+if [ `grep -c "${ENV_EXTRACTION}" ${SERVER_LOG}` != "2" ]; then
     cat $SERVER_LOG
     echo -e "\n***\n*** Python execution environment should be extracted exactly twice. \n***"
     RET=1
@@ -190,7 +214,7 @@ rm $SERVER_LOG
 SERVER_TIMEOUT=900
 
 SERVER_ARGS="--model-repository=$BUCKET_URL_SLASH --log-verbose=1"
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -201,10 +225,10 @@ fi
 kill_server
 
 set +e
-grep "$PY312_VERSION_STRING" $SERVER_LOG
+grep "$PY_VERSION_STRING" $SERVER_LOG
 if [ $? -ne 0 ]; then
     cat $SERVER_LOG
-    echo -e "\n***\n*** $PY312_VERSION_STRING was not found in Triton logs. \n***"
+    echo -e "\n***\n*** $PY_VERSION_STRING was not found in Triton logs. \n***"
     RET=1
 fi
 set -e
@@ -213,15 +237,15 @@ set -e
 aws s3 rm "${BUCKET_URL_SLASH}" --recursive --include "*"
 
 # Test with EXECUTION_ENV_PATH outside the model directory
-sed -i "s/\$\$TRITON_MODEL_DIRECTORY\/python_3_12_environment/s3:\/\/triton-bucket-${CI_JOB_ID}\/python_3_12_environment/" models/python_3_12/config.pbtxt
-mv models/python_3_12/python_3_12_environment.tar.gz models
+sed -i "s/\$\$TRITON_MODEL_DIRECTORY\/${PY_NAME}_environment/s3:\/\/triton-bucket-${CI_JOB_ID}\/${PY_NAME}_environment/" models/${PY_NAME}/config.pbtxt
+mv models/${PY_NAME}/${PY_NAME}_environment.tar.gz models
 
 aws s3 cp models/ "${BUCKET_URL_SLASH}" --recursive --include "*"
 
 rm $SERVER_LOG
 
 SERVER_ARGS="--model-repository=$BUCKET_URL_SLASH --log-verbose=1"
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -232,7 +256,7 @@ fi
 kill_server
 
 set +e
-for EXPECTED_VERSION_STRING in "$PY312_VERSION_STRING"; do
+for EXPECTED_VERSION_STRING in "$PY_VERSION_STRING"; do
     grep "$EXPECTED_VERSION_STRING" $SERVER_LOG
     if [ $? -ne 0 ]; then
         cat $SERVER_LOG
@@ -280,7 +304,7 @@ for case in "${ZIPSLIP_CASES[@]}"; do
         --marker "${marker}"
 
     SERVER_ARGS="--model-repository=${ZIPSLIP_REPO} --log-verbose=1"
-    run_server
+    PYTHONPATH=${SERVER_PYTHONPATH} run_server
     if [ "$SERVER_PID" != "0" ]; then
         kill_server
         echo -e "\n***\n*** Zip Slip (mode=${mode}): tritonserver started despite malicious EXECUTION_ENV_PATH archive.\n***"

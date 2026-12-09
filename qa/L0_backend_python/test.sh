@@ -61,7 +61,11 @@ fi
 export REPO_VERSION=$REPO_VERSION
 export TEST_JETSON=${TEST_JETSON:=0}
 export CUDA_VISIBLE_DEVICES=0
-export PYTHON_ENV_VERSION=${PYTHON_ENV_VERSION:="12"}
+# Minor version of the image's default python3 (12 on Ubuntu 24.04, 14 on
+# 26.04). The env subtest packs a conda env for it, because the default
+# Python backend stub is built against this interpreter.
+PYTHON_ENV_VERSION=$(python3 -c 'import sys; print(sys.version_info.minor)')
+export PYTHON_ENV_VERSION
 export PYTHON_BACKEND_REPO_TAG=$PYTHON_BACKEND_REPO_TAG
 
 BASE_SERVER_ARGS="--model-repository=${MODELDIR}/models --backend-directory=${BACKEND_DIR} --log-verbose=1"
@@ -78,9 +82,8 @@ rm -fr *.log ./models
 # Remove orphaned Python backend shm regions from previous runs
 rm -f /dev/shm/triton_python_backend_shm_region_* 2>/dev/null || true
 
-python3 --version | grep "3.12" > /dev/null
-if [ $? -ne 0 ]; then
-    echo -e "Expecting Python default version to be: Python 3.12 but actual version is $(python3 --version)"
+if [[ ${PYTHON_ENV_VERSION} -lt 12 ]]; then
+    echo -e "Expecting Python default version to be 3.12 or newer but actual version is $(python3 --version)"
     exit 1
 fi
 
@@ -508,7 +511,7 @@ if [ "$TEST_JETSON" == "0" ]; then
     done
 
     # [DLIS-5969]: Incorporate env test for windows
-    if [[ ${PYTHON_ENV_VERSION} = "12" ]] && [[ ${TEST_WINDOWS} == 0 ]]; then
+    if [[ ${TEST_WINDOWS} == 0 ]]; then
         # In 'env' test we use miniconda for dependency management. No need to run
         # the test in a virtual environment.
         set +e

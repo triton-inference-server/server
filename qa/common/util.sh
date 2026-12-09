@@ -534,8 +534,8 @@ function install_test_torch() {
     local variant=${1:-}
     if python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
         case "$variant" in
-            cpu) pip3 install torch==2.14.1 --index-url https://download.pytorch.org/whl/cpu ;;
-            cuda) pip3 install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu130 ;;
+            cpu) pip3 install torch==2.14.1+cpu --index-url https://download.pytorch.org/whl/cpu ;;
+            cuda) pip3 install torch==2.14.1+cu130 --index-url https://download.pytorch.org/whl/cu130 ;;
             *) pip3 install torch==2.14.1 ;;
         esac
     else
