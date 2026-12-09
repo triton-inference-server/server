@@ -64,7 +64,8 @@ import requests
 #      ORT version,
 #      ORT OpenVINO version (use None to disable OpenVINO in ORT),
 #      Standalone OpenVINO version,
-#      DCGM version
+#      DCGM version,
+#      TensorRT Model Connect repo tag (a branch until the SDK has official versions)
 #     )
 #
 # Currently the OpenVINO versions used in ORT and standalone must
@@ -82,6 +83,7 @@ DEFAULT_TRITON_VERSION_MAP = {
     "ort_openvino_version": "2026.4.1",
     "standalone_openvino_version": "2026.4.1",
     "dcgm_version": "4.7.1-2",
+    "trt_model_connect_repo_tag": "main",
 }
 
 CORE_BACKENDS = ["ensemble"]
@@ -581,7 +583,7 @@ def backend_cmake_args(images, components, be, install_dir, library_paths):
     elif be == "fastertransformer":
         args = fastertransformer_cmake_args()
     elif be == "tensorrt":
-        args = tensorrt_cmake_args()
+        args = tensorrt_cmake_args(components)
     elif be == "tensorrtllm":
         args = tensorrtllm_cmake_args(images)
     else:
@@ -738,9 +740,21 @@ def openvino_cmake_args():
     return cargs
 
 
-def tensorrt_cmake_args():
+def tensorrt_cmake_args(components):
     cargs = [
         cmake_backend_enable("tensorrt", "TRITON_ENABLE_NVTX", FLAGS.enable_nvtx),
+        cmake_backend_arg(
+            "tensorrt",
+            "TRITON_THIRD_PARTY_REPO_TAG",
+            "STRING",
+            components["thirdparty"],
+        ),
+        cmake_backend_arg(
+            "tensorrt",
+            "TRT_MODEL_CONNECT_REPO_TAG",
+            "STRING",
+            DEFAULT_TRITON_VERSION_MAP["trt_model_connect_repo_tag"],
+        ),
     ]
 
     return cargs
@@ -1526,7 +1540,7 @@ RUN apt-get update \\
         if target_platform() == "rhel":
             df += """
 # ICU, which some TensorRT Model Connect families in the tensorrt backend link
-RUN yum install -y libicu
+RUN dnf install -y libicu
 """
         else:
             df += """
