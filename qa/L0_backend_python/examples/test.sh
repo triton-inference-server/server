@@ -46,7 +46,7 @@ pip3 uninstall -y numpy
 if [ "$TEST_JETSON" == "0" ] && [[ ${TEST_WINDOWS} == 0 ]]; then
     pip3 install "numpy>=2"
     if python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
-        pip3 install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
+        pip3 install torch==2.14.1+cu130 torchvision==0.29.1+cu130 --index-url https://download.pytorch.org/whl/cu130
     else
         pip3 install torch==2.5.0 torchvision==0.20.0 --index-url https://download.pytorch.org/whl/cu124
     fi
