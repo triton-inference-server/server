@@ -30,6 +30,7 @@
 #include <re2/re2.h>
 
 #include <condition_variable>
+#include <map>
 #include <queue>
 #include <regex>
 #include <shared_mutex>
@@ -1716,8 +1717,15 @@ class GrpcServerCarrier : public otel_cntxt::propagation::TextMapCarrier {
   virtual opentelemetry::nostd::string_view Get(
       opentelemetry::nostd::string_view key) const noexcept override
   {
-    auto it = context_->client_metadata().find({key.data(), key.size()});
-    if (it != context_->client_metadata().end()) {
+    return LookupMetadata(context_->client_metadata(), key);
+  }
+
+  static opentelemetry::nostd::string_view LookupMetadata(
+      const std::multimap<::grpc::string_ref, ::grpc::string_ref>& metadata,
+      opentelemetry::nostd::string_view key) noexcept
+  {
+    auto it = metadata.find({key.data(), key.size()});
+    if (it != metadata.end()) {
       // grpc::string_ref is not null-terminated, so pass its size.
       return {it->second.data(), it->second.size()};
     }
