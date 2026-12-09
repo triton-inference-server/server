@@ -43,6 +43,13 @@ PYTHON_ENV_VERSION=${PYTHON_ENV_VERSION:-$(python3 -c 'import sys; print(sys.ver
 PY_VERSION="3.${PYTHON_ENV_VERSION}"
 PY_NAME="python_3_${PYTHON_ENV_VERSION}"
 
+# The image puts the DALI wheel directory on PYTHONPATH, and on Ubuntu 26.04
+# that directory also holds numpy. Python backend stubs inherit PYTHONPATH, so
+# DALI's numpy would shadow the one in the execution env and the version
+# checks below would report it. Start the server without that directory; the
+# aws CLI below still needs it for its own dependencies.
+SERVER_PYTHONPATH=$(tr ':' '\n' <<< "${PYTHONPATH:-}" | grep -v '/backends/dali/wheel' | paste -sd: -)
+
 rm -fr ./models
 rm -rf *.tar.gz
 install_build_deps
@@ -82,7 +89,7 @@ cp ../../python_models/python_version/model.py ./models/${PY_NAME}/1/
 conda deactivate
 rm -rf ./miniconda
 
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -105,7 +112,7 @@ done
 # NOTE: In certain pybind versions, the locale settings may not be propagated from parent to
 #       stub processes correctly. See https://github.com/triton-inference-server/python_backend/pull/260.
 export LC_ALL=INVALID
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -128,7 +135,7 @@ rm $SERVER_LOG
 # NOTE: In certain pybind versions, the locale settings may not be propagated from parent to
 #       stub processes correctly. See https://github.com/triton-inference-server/python_backend/pull/260.
 export LC_ALL=C.UTF-8
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -150,7 +157,7 @@ rm $SERVER_LOG
 
 ## Test re-extraction of environment.
 SERVER_ARGS="--model-repository=`pwd`/models --log-verbose=1 --model-control-mode=explicit"
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -207,7 +214,7 @@ rm $SERVER_LOG
 SERVER_TIMEOUT=900
 
 SERVER_ARGS="--model-repository=$BUCKET_URL_SLASH --log-verbose=1"
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -238,7 +245,7 @@ aws s3 cp models/ "${BUCKET_URL_SLASH}" --recursive --include "*"
 rm $SERVER_LOG
 
 SERVER_ARGS="--model-repository=$BUCKET_URL_SLASH --log-verbose=1"
-run_server
+PYTHONPATH=${SERVER_PYTHONPATH} run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -297,7 +304,7 @@ for case in "${ZIPSLIP_CASES[@]}"; do
         --marker "${marker}"
 
     SERVER_ARGS="--model-repository=${ZIPSLIP_REPO} --log-verbose=1"
-    run_server
+    PYTHONPATH=${SERVER_PYTHONPATH} run_server
     if [ "$SERVER_PID" != "0" ]; then
         kill_server
         echo -e "\n***\n*** Zip Slip (mode=${mode}): tritonserver started despite malicious EXECUTION_ENV_PATH archive.\n***"
