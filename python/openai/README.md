@@ -690,6 +690,8 @@ python3 openai_frontend/main.py \
 
 During streaming, the tool-call parser re-parses the entire accumulated output with each new chunk. This means that very large tool-call arguments can significantly increase per-request CPU and memory usage. The `--max-tool-call-parse-bytes` flag sets a limit on the maximum number of bytes the streaming tool parser will process per request. If a streamed response exceeds this limit, the stream is truncated with finish_reason="length" and backend inference is cancelled.
 The default limit is 128 KiB (131,072 bytes). Increase this value if you expect larger tool-call payloads.
+
+Note that `finish_reason` is also `"length"` when generation stops because the request reached `max_tokens`. The finish reason is propagated from the backend for vLLM models.
 Example usage:
 ```
 python3 openai_frontend/main.py \
