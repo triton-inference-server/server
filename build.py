@@ -1014,6 +1014,7 @@ RUN yum install -y \\
             libarchive-devel \\
             libb64-devel \\
             libcurl-devel \\
+            libicu-devel \\
             libtool \\
             libxml2-devel \\
             ncurses-devel \\
