@@ -873,7 +873,7 @@ SERVER_LOG="./sagemaker_max_input_size_server.log"
 SERVER_ARGS="--allow-sagemaker=true --allow-http=true \
   --allow-grpc=false --allow-metrics=false \
   --model-repository=`pwd`/models_identity \
-  --http-max-input-size=128"
+  --http-max-input-size=1048576"
 run_server_nowait
 sagemaker_wait_for_server_ready $SERVER_PID 10
 if [ "$WAIT_RET" != "0" ]; then
@@ -885,7 +885,7 @@ fi
 
 set +e
 
-# Small payload under 128 bytes should succeed
+# Small payload under 1MB should succeed
 rm -f ./curl.out
 code=`curl -s -w %{http_code} -o ./curl.out -X POST localhost:8080/invocations \
     -H "Content-Type: application/json" \
@@ -896,12 +896,16 @@ if [ "$code" != "200" ]; then
     RET=1
 fi
 
-# Large payload over 128 bytes should be rejected
+# Large payload over 1MB should be rejected
+# The payload is the small request above, padded with spaces to just over 1MB.
 rm -f ./curl.out
-LARGE_PAYLOAD='{"inputs":[{"name":"INPUT0","datatype":"FP32","shape":[1,16],"data":[1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.0,10.0,11.0,12.0,13.0,14.0,15.0,16.0]}],"outputs":[{"name":"OUTPUT0"}]}'
+LARGE_PAYLOAD_FILE="./large_payload.json"
+echo -n '{"inputs":[{"name":"INPUT0","datatype":"FP32","shape":[1,1],"data":[1.0]}],"outputs":[{"name":"OUTPUT0"}]' > $LARGE_PAYLOAD_FILE
+printf '%*s' 1048576 '' >> $LARGE_PAYLOAD_FILE
+echo -n '}' >> $LARGE_PAYLOAD_FILE
 code=`curl -s -w %{http_code} -o ./curl.out -X POST localhost:8080/invocations \
     -H "Content-Type: application/json" \
-    -d "$LARGE_PAYLOAD"`
+    --data-binary @$LARGE_PAYLOAD_FILE`
 if [ "$code" == "200" ]; then
     cat ./curl.out
     echo -e "\n***\n*** Failed. Expected oversized payload to be rejected on SageMaker endpoint\n***"
@@ -912,12 +916,13 @@ fi
 rm -f ./curl.out
 code=`curl -s -w %{http_code} -o ./curl.out -X POST localhost:8000/v2/models/sm_identity/infer \
     -H "Content-Type: application/json" \
-    -d "$LARGE_PAYLOAD"`
+    --data-binary @$LARGE_PAYLOAD_FILE`
 if [ "$code" == "200" ]; then
     cat ./curl.out
     echo -e "\n***\n*** Failed. Expected oversized payload to be rejected on core HTTP endpoint\n***"
     RET=1
 fi
+rm -f $LARGE_PAYLOAD_FILE
 
 set -e
 

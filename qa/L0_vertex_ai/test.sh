@@ -904,7 +904,7 @@ SERVER_LOG="vertex_max_input_size_server.log"
 SERVER_ARGS="--allow-vertex-ai=true \
   --model-repository=restricted_single_model \
   --vertex-ai-default-model=identity_fp32 \
-  --http-max-input-size=128"
+  --http-max-input-size=1048576"
 run_server_nowait
 vertex_ai_wait_for_server_ready $SERVER_PID 10
 if [ "$WAIT_RET" != "0" ]; then
@@ -917,7 +917,7 @@ fi
 
 set +e
 
-# Small payload under 128 bytes should succeed
+# Small payload under 1MB should succeed
 rm -f ./curl.out
 code=`curl -s -w %{http_code} -o ./curl.out -X POST -H "Content-Type: application/json" -d'{"inputs":[{"name":"INPUT0","datatype":"FP32","shape":[1,1],"data":[1.0]}],"outputs":[{"name":"OUTPUT0"}]}' localhost:8080/predict`
 if [ "$code" != "200" ]; then
@@ -926,15 +926,20 @@ if [ "$code" != "200" ]; then
     RET=1
 fi
 
-# Large payload over 128 bytes should be rejected
+# Large payload over 1MB should be rejected
+# The payload is the small request above, padded with spaces to just over 1MB.
 rm -f ./curl.out
-LARGE_PAYLOAD='{"inputs":[{"name":"INPUT0","datatype":"FP32","shape":[1,16],"data":[1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.0,10.0,11.0,12.0,13.0,14.0,15.0,16.0]}],"outputs":[{"name":"OUTPUT0"}]}'
-code=`curl -s -w %{http_code} -o ./curl.out -X POST -H "Content-Type: application/json" -d"$LARGE_PAYLOAD" localhost:8080/predict`
+LARGE_PAYLOAD_FILE="./large_payload.json"
+echo -n '{"inputs":[{"name":"INPUT0","datatype":"FP32","shape":[1,1],"data":[1.0]}],"outputs":[{"name":"OUTPUT0"}]' > $LARGE_PAYLOAD_FILE
+printf '%*s' 1048576 '' >> $LARGE_PAYLOAD_FILE
+echo -n '}' >> $LARGE_PAYLOAD_FILE
+code=`curl -s -w %{http_code} -o ./curl.out -X POST -H "Content-Type: application/json" --data-binary @$LARGE_PAYLOAD_FILE localhost:8080/predict`
 if [ "$code" == "200" ]; then
     cat ./curl.out
     echo -e "\n***\n*** Failed. Expected oversized payload to be rejected on Vertex AI endpoint\n***"
     RET=1
 fi
+rm -f $LARGE_PAYLOAD_FILE
 
 set -e
 
