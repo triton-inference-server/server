@@ -410,6 +410,67 @@ class LifecycleTest(unittest.TestCase):
             )
             self.assertTrue(triton_client2.is_server_live())
 
+    def test_triton_grpc_error_inflight_sibling_release(self):
+        """Check stream closure while a sibling request is in flight."""
+        model_name = "decoupled_grpc_error"
+        shape = [2]
+        metadata = {"triton_grpc_error": "true"}
+
+        for _ in range(5):
+            user_data = UserData()
+            triton_client = grpcclient.InferenceServerClient(
+                f"{_tritonserver_ipaddr}:8001"
+            )
+            triton_client.start_stream(
+                callback=partial(callback, user_data), headers=metadata
+            )
+
+            def make_inputs(mode):
+                input_data = np.random.randn(*shape).astype(np.float32)
+                mode_data = np.array([bytes(mode, "utf-8")], dtype=object)
+                inputs = [
+                    grpcclient.InferInput(
+                        "IN", input_data.shape, np_to_triton_dtype(input_data.dtype)
+                    ),
+                    grpcclient.InferInput("MODE", mode_data.shape, "BYTES"),
+                ]
+                inputs[0].set_data_from_numpy(input_data)
+                inputs[1].set_data_from_numpy(mode_data)
+                return inputs
+
+            # Keep the first request in flight while the second closes the stream.
+            triton_client.async_stream_infer(
+                model_name=model_name, inputs=make_inputs("MODE_SLOW_RESPONSE")
+            )
+            triton_client.async_stream_infer(
+                model_name=model_name, inputs=make_inputs("MODE_ERROR_FINAL")
+            )
+
+            # Allow the delayed backend response to run after stream closure.
+            saw_error = False
+            deadline = time.time() + 4
+            while time.time() < deadline:
+                try:
+                    result = user_data._completed_requests.get(timeout=2)
+                except queue.Empty:
+                    break
+                if isinstance(result, InferenceServerException):
+                    saw_error = True
+            self.assertTrue(saw_error, "expected a gRPC error to close the stream")
+
+            try:
+                triton_client.stop_stream()
+            except Exception:
+                pass
+
+            health_client = grpcclient.InferenceServerClient(
+                f"{_tritonserver_ipaddr}:8001"
+            )
+            self.assertTrue(
+                health_client.is_server_live(),
+                "server crashed after error-close with an in-flight sibling",
+            )
+
     # Test grpc stream behavior when triton_grpc_error is set to false
     # and subsequent stream is NOT closed when error is reported from CORE
     def test_triton_grpc_error_error_off(self):

@@ -745,10 +745,11 @@ class InferHandlerState {
     bool IsCancelled()
     {
       std::lock_guard<std::recursive_mutex> lock(mu_);
-      return received_notification_
-                 ? (ctx_->IsCancelled() ||
-                    gRPCErrorTracker_->CheckAndUpdateGRPCError())
-                 : false;
+      return force_cancel_ ||
+             (received_notification_
+                  ? (ctx_->IsCancelled() ||
+                     gRPCErrorTracker_->CheckAndUpdateGRPCError())
+                  : false);
     }
     // Increments the ongoing request counter
     void IncrementRequestCounter() { ongoing_requests_++; }
@@ -771,24 +772,36 @@ class InferHandlerState {
 
     bool HandleCompletion()
     {
-      if (step_ != Steps::FINISH) {
-        for (auto state : all_states_) {
-          std::lock_guard<std::recursive_mutex> lock(state->step_mtx_);
-          // There is no order guarantee on when the AsyncNotifyWhenDone
-          // event is placed on the completion queue vs when the actual
-          // state RPC is processed. Need to transition through two steps
-          // to preserve the lifetime of the state object.
-          if (state->step_ == Steps::PARTIAL_COMPLETION) {
-            state->step_ = Steps::COMPLETE;
-          } else {
-            state->step_ = Steps::FINISH;
-          }
-          PutTaskBackToQueue(state);
-        }
-        step_ = Steps::FINISH;
-        return true;
+      if (step_ == Steps::FINISH) {
+        return false;
       }
-      return false;
+
+      // Use cancellation cleanup if requests are still tracked as in flight.
+      {
+        std::lock_guard<std::recursive_mutex> lock(mu_);
+        if (!inflight_states_.empty()) {
+          force_cancel_ = true;
+          IssueRequestCancellation();
+          step_ = Steps::CANCELLED;
+          return true;
+        }
+      }
+
+      for (auto state : all_states_) {
+        std::lock_guard<std::recursive_mutex> lock(state->step_mtx_);
+        // There is no order guarantee on when the AsyncNotifyWhenDone
+        // event is placed on the completion queue vs when the actual
+        // state RPC is processed. Need to transition through two steps
+        // to preserve the lifetime of the state object.
+        if (state->step_ == Steps::PARTIAL_COMPLETION) {
+          state->step_ = Steps::COMPLETE;
+        } else {
+          state->step_ = Steps::FINISH;
+        }
+        PutTaskBackToQueue(state);
+      }
+      step_ = Steps::FINISH;
+      return true;
     }
 
     // Extracts headers from GRPC request and updates state
@@ -1106,6 +1119,9 @@ class InferHandlerState {
 
     // True if there is an ongoing write to the grpc stream
     std::atomic<bool> ongoing_write_;
+
+    // Treat stream completion as cancellation. Guarded by mu_.
+    bool force_cancel_{false};
 
     // The state object that is sent to grpc async notification
     // for tracking the gRPC stream.

@@ -32,13 +32,13 @@ import triton_python_backend_utils as pb_utils
 
 
 class TritonPythonModel:
-    """
-    Decoupled model that always sends an error.
-    MODE input:
-    "MODE_ERROR_ONLY" (error response without FINAL flag),
-    "MODE_ERROR_FINAL" (error response with FINAL flag),
-    "MODE_ERROR_WITH_DELAYED_FINAL" (error response then delayed FINAL response).
-    Used to test gRPC server error handling behavior (e.g. triton_grpc_error stream closure and subsequent responses handling).
+    """Generate decoupled responses for gRPC stream lifecycle tests.
+
+    MODE controls the response sequence:
+      MODE_ERROR_ONLY: Error without FINAL.
+      MODE_ERROR_FINAL: Error with FINAL.
+      MODE_ERROR_WITH_DELAYED_FINAL: Error followed by a delayed FINAL.
+      MODE_SLOW_RESPONSE: Delayed successful response with FINAL.
     """
 
     def initialize(self, args):
@@ -66,6 +66,17 @@ class TritonPythonModel:
         return None
 
     def _response_thread(self, response_sender, in_tensor, mode):
+        if mode == "MODE_SLOW_RESPONSE":
+            time.sleep(1.0)
+            out_tensor = pb_utils.Tensor("OUT", in_tensor)
+            response = pb_utils.InferenceResponse(output_tensors=[out_tensor])
+            response_sender.send(
+                response, flags=pb_utils.TRITONSERVER_RESPONSE_COMPLETE_FINAL
+            )
+            with self.inflight_thread_count_lck:
+                self.inflight_thread_count -= 1
+            return
+
         # Send a normal response first.
         out_tensor = pb_utils.Tensor("OUT", in_tensor)
         response = pb_utils.InferenceResponse(output_tensors=[out_tensor])
