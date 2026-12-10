@@ -162,6 +162,7 @@ class OrcaConfigTest(OrcaTestCase):
                         if all(requests.get(url, timeout=1).ok for url in ready_urls):
                             break
                     except requests.ConnectionError:
+                        # A listener may still be starting. Retry after the polling delay.
                         pass
                     time.sleep(0.1)
                 else:
