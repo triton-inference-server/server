@@ -1146,8 +1146,6 @@ RUN apt-get update \\
             libgoogle-perftools-dev \\
             python3-dev \\
             python3-pip \\
-            python3-wheel \\
-            python3-setuptools \\
             rapidjson-dev \\
             scons \\
             software-properties-common \\
@@ -1170,6 +1168,7 @@ RUN pip3 install --ignore-installed packaging \\
           build \\
           docker \\
           virtualenv \\
+          wheel \\
           patchelf==0.17.2 \\
           cmake==4.4.5 \\
           pybind11[global]
