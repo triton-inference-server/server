@@ -179,7 +179,7 @@ pip3 install pytest requests virtualenv
 # CuPy produces the GPU DLPack capsules used by test_dlpack_capsule_gpu.
 # GPU tensor tests are disabled on Jetson and Windows.
 if [ "$TEST_JETSON" == "0" ] && [[ ${TEST_WINDOWS} == 0 ]]; then
-  pip3 install cupy-cuda13x
+  pip3 install "cupy-cuda13x>=14"
 fi
 
 # Set the default byte size to 5MBs to avoid going out of shared memory. The

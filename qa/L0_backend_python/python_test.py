@@ -77,6 +77,11 @@ class PythonTest(unittest.TestCase):
         )
         return shm0_handle
 
+    def _skip_without_versioned_numpy_dlpack(self):
+        # NumPy exports versioned DLPack capsules from version 2.1.
+        if np.lib.NumpyVersion(np.__version__) < "2.1.0":
+            self.skipTest(f"NumPy {np.__version__} cannot export versioned capsules")
+
     def _dlpack_capsule_infer(self, client, mode):
         # The dlpack_capsule model returns INPUT0 through
         # pb_utils.Tensor.from_dlpack(), using the DLPack source named by mode.
@@ -581,12 +586,14 @@ class PythonTest(unittest.TestCase):
             ) as client:
                 for mode in ("cpu_legacy", "cpu_versioned"):
                     with self.subTest(mode=mode):
+                        if mode == "cpu_versioned":
+                            self._skip_without_versioned_numpy_dlpack()
                         self._dlpack_capsule_infer(client, mode)
 
     def test_dlpack_capsule_unsupported(self):
-        # A capsule that was already consumed and a capsule that is not a
-        # DLPack tensor must be rejected with an error, and the stub must keep
-        # serving requests afterwards.
+        # A capsule that was already consumed, a capsule that is not a DLPack
+        # tensor, and a read-only tensor must be rejected with an error, and
+        # the stub must keep serving requests afterwards.
         with self._shm_leak_detector.Probe():
             with httpclient.InferenceServerClient(
                 f"{_tritonserver_ipaddr}:8000"
@@ -594,18 +601,24 @@ class PythonTest(unittest.TestCase):
                 for mode, expected_error in (
                     (
                         "consumed_capsule",
-                        "Unsupported DLPack capsule 'used_dltensor_versioned'",
+                        "Unsupported DLPack capsule 'used_dltensor'",
                     ),
                     (
                         "foreign_capsule",
                         "Unsupported DLPack capsule 'not_a_dltensor'",
                     ),
+                    (
+                        "cpu_readonly",
+                        "Read-only DLPack tensors are not supported",
+                    ),
                 ):
                     with self.subTest(mode=mode):
+                        if mode == "cpu_readonly":
+                            self._skip_without_versioned_numpy_dlpack()
                         with self.assertRaises(InferenceServerException) as ex:
                             self._dlpack_capsule_infer(client, mode)
                         self.assertIn(expected_error, str(ex.exception))
-                        self._dlpack_capsule_infer(client, "cpu_versioned")
+                        self._dlpack_capsule_infer(client, "cpu_legacy")
 
 
 if __name__ == "__main__":
