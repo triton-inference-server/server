@@ -1512,33 +1512,21 @@ RUN pip3 install --upgrade pip \\
 """
         elif "tensorrtllm" not in backends and "vllm" not in backends:
             df += """
-# Python backend dependencies live in a venv so the image ships no Debian
-# python3-pip/python3-wheel/python3-setuptools. The venv tooling packages
-# (python3-venv and the pip/setuptools .whl files it depends on) are purged
-# once the venv exists. A .pth file exposes the venv to the system
-# interpreter, which the python backend stub embeds.
+# Python backend deps go into a venv instead of Debian pip/wheel/setuptools.
+# The .pth file lets the system python (embedded by the stub) see the venv.
 ENV VIRTUAL_ENV=/opt/venv-tritonserver
 RUN apt-get update \\
       && apt-get install -y --no-install-recommends \\
-            python3 \\
-            python3-venv \\
+            python3.14-venv \\
             libarchive-dev \\
             libpython3-dev \\
-      && python3 -m venv ${VIRTUAL_ENV} \\
-      && apt-get purge -y --auto-remove \\
-            python3-venv \\
-            "python3.$(python3 -c 'import sys; print(sys.version_info[1])')-venv" \\
-            python3-pip-whl \\
-            python3-setuptools-whl \\
+      && python3.14 -m venv ${VIRTUAL_ENV} \\
+      && apt-get purge -y python3.14-venv python3-pip-whl python3-setuptools-whl \\
       && rm -rf /var/lib/apt/lists/*
 ENV PATH=${VIRTUAL_ENV}/bin:${PATH}
 
-RUN pip install --no-cache-dir --upgrade pip \\
-      && pip install --no-cache-dir --upgrade \\
-            \"numpy<2; python_version < '3.13'\" \\
-            \"numpy; python_version >= '3.13'\" \\
-            virtualenv \\
-      && python3 -c "import sysconfig; print(sysconfig.get_path('purelib'))" \\
+RUN pip install --no-cache-dir --upgrade pip numpy virtualenv \\
+      && echo ${VIRTUAL_ENV}/lib/python3.14/site-packages \\
             > /usr/lib/python3/dist-packages/venv-tritonserver.pth
 """
         else:
