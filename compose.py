@@ -85,12 +85,13 @@ FROM {} AS min_container
     df += """
 FROM {}
 
-ENV PIP_BREAK_SYSTEM_PACKAGES=1
 """.format(
         images["min"]
     )
 
     import build
+
+    df += build.pip_break_system_packages_env(backends)
 
     df += build.dockerfile_prepare_container_linux(
         argmap, backends, FLAGS.enable_gpu, platform.machine().lower()

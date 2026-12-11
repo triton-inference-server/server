@@ -184,6 +184,21 @@ def target_platform():
         return platform_string
 
 
+def uses_python_venv(backends):
+    # Ubuntu images install Python packages into /opt/venv-tritonserver.
+    # vLLM and TRT-LLM images keep the Debian pip from their base image.
+    return (
+        target_platform() != "rhel"
+        and "tensorrtllm" not in backends
+        and "vllm" not in backends
+    )
+
+
+def pip_break_system_packages_env(backends):
+    # Only needed when pip installs into the Debian-managed system Python.
+    return "" if uses_python_venv(backends) else "ENV PIP_BREAK_SYSTEM_PACKAGES=1\n"
+
+
 def target_machine():
     # When called by compose.py, FLAGS will be None
     if FLAGS and FLAGS.target_machine is not None:
@@ -1291,8 +1306,8 @@ FROM {} AS min_container
 ############################################################################
 FROM ${BASE_IMAGE}
 
-ENV PIP_BREAK_SYSTEM_PACKAGES=1
 """
+    df += pip_break_system_packages_env(backends)
 
     df += dockerfile_prepare_container_linux(
         argmap, backends, FLAGS.enable_gpu, target_machine()
@@ -1410,8 +1425,7 @@ RUN userdel tensorrt-server > /dev/null 2>&1 || true \\
         gpu_enabled=gpu_enabled
     )
 
-    # vLLM and TRT-LLM images keep the Debian pip from their base image.
-    use_venv = "tensorrtllm" not in backends and "vllm" not in backends
+    use_venv = uses_python_venv(backends)
 
     if target_platform() == "rhel":
         df += """
