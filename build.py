@@ -1410,6 +1410,9 @@ RUN userdel tensorrt-server > /dev/null 2>&1 || true \\
         gpu_enabled=gpu_enabled
     )
 
+    # vLLM and TRT-LLM images keep the Debian pip from their base image.
+    use_venv = "tensorrtllm" not in backends and "vllm" not in backends
+
     if target_platform() == "rhel":
         df += """
 # Common dependencies.
@@ -1452,11 +1455,22 @@ RUN apt-get update \\
               libssl-dev \\
               wget \\
               {backend_dependencies} \\
-              python3-pip \\
+              {python_pip} \\
       && rm -rf /var/lib/apt/lists/*
 """.format(
-            backend_dependencies=backend_dependencies
+            backend_dependencies=backend_dependencies,
+            python_pip="python3.14-venv" if use_venv else "python3-pip",
         )
+        if use_venv:
+            df += """
+# Python packages go into a venv instead of Debian pip/wheel/setuptools.
+ENV VIRTUAL_ENV=/opt/venv-tritonserver
+RUN python3.14 -m venv ${VIRTUAL_ENV} \\
+      && apt-get purge -y python3.14-venv python3-pip-whl python3-setuptools-whl
+ENV PATH=${VIRTUAL_ENV}/bin:${PATH}
+
+RUN pip install --no-cache-dir --upgrade pip
+"""
 
     df += """
 # Set TCMALLOC_RELEASE_RATE for users setting LD_PRELOAD with tcmalloc
@@ -1510,22 +1524,17 @@ RUN pip3 install --upgrade pip \\
         \"numpy<2\" \\
         virtualenv
 """
-        elif "tensorrtllm" not in backends and "vllm" not in backends:
+        elif use_venv:
             df += """
-# Python backend deps go into a venv instead of Debian pip/wheel/setuptools.
+# Python backend deps go into the venv created above.
 # The .pth file lets the system python (embedded by the stub) see the venv.
-ENV VIRTUAL_ENV=/opt/venv-tritonserver
 RUN apt-get update \\
       && apt-get install -y --no-install-recommends \\
-            python3.14-venv \\
             libarchive-dev \\
             libpython3-dev \\
-      && python3.14 -m venv ${VIRTUAL_ENV} \\
-      && apt-get purge -y python3.14-venv python3-pip-whl python3-setuptools-whl \\
       && rm -rf /var/lib/apt/lists/*
-ENV PATH=${VIRTUAL_ENV}/bin:${PATH}
 
-RUN pip install --no-cache-dir --upgrade pip numpy virtualenv \\
+RUN pip install --no-cache-dir --upgrade numpy virtualenv \\
       && echo ${VIRTUAL_ENV}/lib/python3.14/site-packages \\
             > /usr/lib/python3/dist-packages/venv-tritonserver.pth
 """

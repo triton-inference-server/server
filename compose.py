@@ -509,7 +509,7 @@ if __name__ == "__main__":
                 "full": "nvcr.io/nvidia/tritonserver:{}-cpu-only-py3".format(
                     FLAGS.container_version
                 ),
-                "min": "ubuntu:22.04",
+                "min": "ubuntu:26.04",
             }
     fail_if(len(images) < 2, "Need to specify both 'full' and 'min' images if at all")
 
