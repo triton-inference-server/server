@@ -162,6 +162,10 @@ mkdir -p models/dlpack_identity/1/
 cp ../python_models/dlpack_identity/model.py ./models/dlpack_identity/1/
 cp ../python_models/dlpack_identity/config.pbtxt ./models/dlpack_identity
 
+mkdir -p models/dlpack_capsule/1/
+cp ../python_models/dlpack_capsule/model.py ./models/dlpack_capsule/1/
+cp ../python_models/dlpack_capsule/config.pbtxt ./models/dlpack_capsule
+
 
 if [ "$TEST_JETSON" == "0" ] && [[ ${TEST_WINDOWS} == 0 ]]; then
   install_test_torch cpu
@@ -171,6 +175,12 @@ else
 fi
 
 pip3 install pytest requests virtualenv
+
+# CuPy produces the GPU DLPack capsules used by test_dlpack_capsule_gpu.
+# GPU tensor tests are disabled on Jetson and Windows.
+if [ "$TEST_JETSON" == "0" ] && [[ ${TEST_WINDOWS} == 0 ]]; then
+  pip3 install "cupy-cuda13x>=14"
+fi
 
 # Set the default byte size to 5MBs to avoid going out of shared memory. The
 # environment that this job runs on has only 1GB of shared-memory available.
