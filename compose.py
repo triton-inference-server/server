@@ -85,12 +85,13 @@ FROM {} AS min_container
     df += """
 FROM {}
 
-ENV PIP_BREAK_SYSTEM_PACKAGES=1
 """.format(
         images["min"]
     )
 
     import build
+
+    df += build.pip_break_system_packages_env(backends)
 
     df += build.dockerfile_prepare_container_linux(
         argmap, backends, FLAGS.enable_gpu, platform.machine().lower()
@@ -509,7 +510,7 @@ if __name__ == "__main__":
                 "full": "nvcr.io/nvidia/tritonserver:{}-cpu-only-py3".format(
                     FLAGS.container_version
                 ),
-                "min": "ubuntu:22.04",
+                "min": "ubuntu:26.04",
             }
     fail_if(len(images) < 2, "Need to specify both 'full' and 'min' images if at all")
 

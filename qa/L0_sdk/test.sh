@@ -175,7 +175,7 @@ RET=$(($RET+$?))
 
 EXECUTABLES="perf_analyzer"
 for l in $EXECUTABLES; do
-  if [ $(which -a $l | grep "/usr/local/bin/$l" | wc -l) -ne 1 ]; then
+  if [ $(which -a $l | grep "/opt/venv-tritonserver/bin/$l" | wc -l) -ne 1 ]; then
     which -a $l
     echo -e "*** $l executable not installed by tritonclient wheel\n"
     RET=1
