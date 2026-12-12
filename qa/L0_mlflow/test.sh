@@ -47,8 +47,11 @@ source .venv/bin/activate
 
 RET=0
 
-# Set up MLflow and dependencies used by the test
-pip install mlflow onnx onnxruntime boto3
+# Set up MLflow and dependencies used by the test. Install the plugin in the
+# same pip transaction so the resolver honors its mlflow<3.0 pin up front;
+# installing an unpinned mlflow first and downgrading it afterwards leaves a
+# SQLAlchemy release that mlflow 2.x cannot import (>=2.1).
+pip install ./mlflow-triton-plugin/ onnx onnxruntime boto3 "sqlalchemy<2.1"
 
 # Install AWS CLI
 if ! command -v aws --version &> /dev/null; then
@@ -64,8 +67,6 @@ export MLFLOW_TRACKING_URI=sqlite:////tmp/mlflow-db.sqlite
 export TRITON_URL=localhost:8000
 export TRITON_MODEL_REPO=models
 mkdir -p ./mlflow/artifacts
-
-pip install ./mlflow-triton-plugin/
 
 # Clear mlflow registered models if any
 python - << EOF
