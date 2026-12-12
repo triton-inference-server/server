@@ -59,6 +59,9 @@ source ../common/util.sh
 # This test tests the server's ability to handle poor input and not the compatibility
 # with python 3.10. Python 3.8 is ok to use here.
 function_install_python38() {
+    # The image's PYTHONPATH includes the DALI wheel, whose vendored packaging
+    # needs python>=3.9 and breaks setuptools in this python 3.8 env.
+    unset PYTHONPATH
     source ../L0_backend_python/common.sh
     install_conda
     # Skip create_conda_env: it installs conda-pack, which needs python>=3.10 on
