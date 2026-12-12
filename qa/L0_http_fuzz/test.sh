@@ -61,7 +61,10 @@ source ../common/util.sh
 function_install_python38() {
     source ../L0_backend_python/common.sh
     install_conda
-    create_conda_env "3.8" "python-3-8"
+    # Skip create_conda_env: it installs conda-pack, which needs python>=3.10 on
+    # conda-forge and makes the solver replace CPython 3.8 with GraalPy.
+    conda create -n python-3-8 python=3.8 -y
+    conda activate python-3-8
 
     # Install test script dependencies
     pip3 install --upgrade wheel setuptools boofuzz==0.3.0 "numpy<2" pillow attrdict future grpcio requests gsutil \
