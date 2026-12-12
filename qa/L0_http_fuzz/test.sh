@@ -55,25 +55,8 @@ SERVER=/opt/tritonserver/bin/tritonserver
 SERVER_ARGS="--model-repository=$DATADIR"
 source ../common/util.sh
 
-# Remove this once foobuzz and tornado packages upgrade to work with python 3.10
-# This test tests the server's ability to handle poor input and not the compatibility
-# with python 3.10. Python 3.8 is ok to use here.
-function_install_python38() {
-    # The image's PYTHONPATH includes the DALI wheel, whose vendored packaging
-    # needs python>=3.9 and breaks setuptools in this python 3.8 env.
-    unset PYTHONPATH
-    source ../L0_backend_python/common.sh
-    install_conda
-    # Skip create_conda_env: it installs conda-pack, which needs python>=3.10 on
-    # conda-forge and makes the solver replace CPython 3.8 with GraalPy.
-    conda create -n python-3-8 python=3.8 -y
-    conda activate python-3-8
-
-    # Install test script dependencies
-    pip3 install --upgrade wheel setuptools boofuzz==0.3.0 "numpy<2" pillow attrdict future grpcio requests gsutil \
-                            awscli six grpcio-channelz prettytable virtualenv ml_dtypes
-}
-function_install_python38
+# boofuzz 0.4.x supports the image's default Python, so no separate env is needed.
+pip3 install boofuzz==0.4.2
 
 run_server
 if [ "$SERVER_PID" == "0" ]; then
