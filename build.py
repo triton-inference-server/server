@@ -1542,6 +1542,8 @@ RUN pip3 install --upgrade pip \\
             df += """
 # Python backend deps go into the venv created above.
 # The .pth file lets the system python (embedded by the stub) see the venv.
+# It lives in /usr/local so the venv precedes Debian packages on sys.path,
+# also in virtualenvs created with --system-site-packages.
 RUN apt-get update \\
       && apt-get install -y --no-install-recommends \\
             libarchive-dev \\
@@ -1549,8 +1551,9 @@ RUN apt-get update \\
       && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir --upgrade numpy virtualenv \\
+      && mkdir -p /usr/local/lib/python3.14/dist-packages \\
       && echo ${VIRTUAL_ENV}/lib/python3.14/site-packages \\
-            > /usr/lib/python3/dist-packages/venv-tritonserver.pth
+            > /usr/local/lib/python3.14/dist-packages/venv-tritonserver.pth
 """
         else:
             df += """
