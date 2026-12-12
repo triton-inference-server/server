@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-# Copyright 2020-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -26,17 +26,45 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import glob
+import os
+import resource
+import sqlite3
 import sys
+import unittest
 
 sys.path.append("../common")
 
-import glob
-import os
-import sqlite3
-import unittest
+import test_util as tu  # noqa: E402
 
-import test_util as tu
-from boofuzz import *
+# boofuzz>=0.4 raises RLIMIT_CORE to unlimited on import, which fails when the
+# container caps the hard limit (docker --ulimit core=0). Ignore that failure.
+_setrlimit = resource.setrlimit
+
+
+def _setrlimit_best_effort(res, limits):
+    try:
+        _setrlimit(res, limits)
+    except ValueError:
+        pass
+
+
+resource.setrlimit = _setrlimit_best_effort
+from boofuzz import (  # noqa: E402
+    FuzzLoggerCsv,
+    Session,
+    Target,
+    TCPSocketConnection,
+    s_block,
+    s_delim,
+    s_get,
+    s_group,
+    s_initialize,
+    s_static,
+    s_string,
+)
+
+resource.setrlimit = _setrlimit
 
 
 class FuzzTest(tu.TestResultCollector):
