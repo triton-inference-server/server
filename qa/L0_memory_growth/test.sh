@@ -101,7 +101,16 @@ export MAX_ALLOWED_ALLOC="100"
 
 # Create local model repository
 mkdir -p models/
-cp -r $DATADIR/perf_model_store/resnet50_* models/
+# perf_model_store ships either merged or split by backend
+for STORE in perf_model_store perf_model_store_libtorch perf_model_store_onnx; do
+    if compgen -G "$DATADIR/$STORE/resnet50_*" > /dev/null; then
+        cp -r $DATADIR/$STORE/resnet50_* models/
+    fi
+done
+if [ -z "$(ls models)" ]; then
+    echo -e "\n***\n*** No resnet50 models found under $DATADIR\n***"
+    exit 1
+fi
 
 # Create the TensorRT plan from ONNX model
 rm -fr models/resnet50_fp32_plan && mkdir -p models/resnet50_fp32_plan/1 && \
