@@ -34,6 +34,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass
+from functools import partial
 from typing import (
     Any,
     AsyncGenerator,
@@ -543,17 +544,21 @@ class TritonLLMEngine(LLMEngine):
         return conversation[-1]["role"]
 
     # TODO: Expose explicit flag to catch edge cases
-    def _determine_request_converter(self, backend: str, request_type: RequestKind):
+    def _determine_request_converter(
+        self, backend: str, request_type: RequestKind, batch_inputs: bool
+    ):
         # Allow manual override of backend request format if provided by user
         if self.backend:
             backend = self.backend
 
         # Request conversion from OpenAI format to backend-specific format
         if backend == "vllm":
-            if request_type == RequestKind.GENERATION:
-                return _create_vllm_generate_request
-            else:
-                return _create_vllm_embedding_request
+            converter = (
+                _create_vllm_generate_request
+                if request_type == RequestKind.GENERATION
+                else _create_vllm_embedding_request
+            )
+            return partial(converter, batch_inputs=True) if batch_inputs else converter
 
         # Use TRT-LLM format as default for everything else. This could be
         # an ensemble, a python or BLS model, a TRT-LLM backend model, etc.
@@ -581,9 +586,11 @@ class TritonLLMEngine(LLMEngine):
 
     def _build_model_metadata(self, name: str) -> TritonModelMetadata:
         model = self.server.model(name)
-        backend = model.config()["backend"]
-        if not backend and model.config()["platform"] == "ensemble":
+        config = model.config()
+        backend = config["backend"]
+        if not backend and config["platform"] == "ensemble":
             backend = "ensemble"
+        batch_inputs = config.get("max_batch_size", 0) > 0
         print(f"Found model: {name=}, {backend=}")
 
         lora_configs = _parse_lora_configs(
@@ -595,7 +602,7 @@ class TritonLLMEngine(LLMEngine):
 
         echo_tensor_name = None
         supports_return_finish_reason = False
-        for input in model.config().get("input", []):
+        for input in config.get("input", []):
             if echo_tensor_name is None and input["name"] in [
                 "exclude_input_in_output",
                 "sampling_param_exclude_input_from_output",
@@ -613,10 +620,10 @@ class TritonLLMEngine(LLMEngine):
             echo_tensor_name=echo_tensor_name,
             create_time=int(time.time()),
             inference_request_converter=self._determine_request_converter(
-                backend, RequestKind.GENERATION
+                backend, RequestKind.GENERATION, batch_inputs
             ),
             embedding_request_converter=self._determine_request_converter(
-                backend, RequestKind.EMBEDDING
+                backend, RequestKind.EMBEDDING, batch_inputs
             ),
             supports_return_finish_reason=supports_return_finish_reason,
         )

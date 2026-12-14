@@ -67,6 +67,13 @@ class TritonLoraConfig:
     is_registered: Optional[bool] = False
 
 
+def _create_vllm_request(model, inputs, batch_inputs: bool):
+    if batch_inputs:
+        # One OpenAI request contributes one item to Triton's dynamic batch.
+        inputs = {name: np.expand_dims(value, axis=0) for name, value in inputs.items()}
+    return model.create_request(inputs=inputs)
+
+
 def _create_vllm_generate_request(
     model,
     prompt,
@@ -75,6 +82,8 @@ def _create_vllm_generate_request(
     echo_tensor_name: str | None,
     default_max_tokens: int,
     return_finish_reason: bool = False,
+    *,
+    batch_inputs: bool = False,
 ):
     inputs = {}
     # Exclude non-sampling parameters so they aren't passed to vLLM
@@ -176,7 +185,7 @@ def _create_vllm_generate_request(
     inputs["return_num_output_tokens"] = np.bool_([True])
     if return_finish_reason:
         inputs["return_finish_reason"] = np.bool_([True])
-    return model.create_request(inputs=inputs)
+    return _create_vllm_request(model, inputs, batch_inputs)
 
 
 def _create_trtllm_generate_request(
@@ -258,6 +267,8 @@ def _create_trtllm_generate_request(
 def _create_vllm_embedding_request(
     model,
     request: CreateEmbeddingRequest,
+    *,
+    batch_inputs: bool = False,
 ):
     inputs = {}
     embedding_request = {}
@@ -272,7 +283,7 @@ def _create_vllm_embedding_request(
     inputs["embedding_request"] = [json.dumps(embedding_request)]
     inputs["return_num_input_tokens"] = np.bool_([True])
     inputs["return_num_output_tokens"] = np.bool_([True])
-    return model.create_request(inputs=inputs)
+    return _create_vllm_request(model, inputs, batch_inputs)
 
 
 def _create_trtllm_embedding_request(
