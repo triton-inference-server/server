@@ -26,6 +26,8 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+# Local test modules are imported after adjusting sys.path for ../common.
+# flake8: noqa: E402
 import sys
 
 sys.path.append("../common")
@@ -128,10 +130,15 @@ class ClassificationParameterTest(tu.TestResultCollector):
 
         output = result.get_output("OUTPUT0")
         if self.protocol == "http":
+            output_datatype = output["datatype"]
             output_shape = output["shape"]
         else:
+            output_datatype = output.datatype
             output_shape = list(output.shape)
+        # A skipped classification would return the raw FP32 output.
+        self.assertEqual(output_datatype, "BYTES")
         self.assertEqual(output_shape, [1, 0])
+        self.assertEqual(result.as_numpy("OUTPUT0").size, 0)
 
         self.assertTrue(
             self.client.is_server_live(),
