@@ -47,6 +47,11 @@ class PluginTest(tu.TestResultCollector):
     def setUp(self):
         self.client_ = get_deploy_client("triton")
 
+    def tearDown(self):
+        # mlflow 2 log_model() starts a run when none is active and leaves it
+        # open; end it so the next test can start its own run.
+        mlflow.end_run()
+
     def _validate_deployment(self, model_name):
         # create
         self.client_.create_deployment(
