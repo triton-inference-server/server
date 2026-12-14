@@ -134,13 +134,14 @@ For client-side documentation, see [Client-Side GRPC KeepAlive](https://github.c
 
 #### GRPC Status Codes
 
-Triton implements GRPC error handling for streaming requests when a specific flag is enabled through headers. Upon encountering an error, Triton returns the appropriate GRPC error code and subsequently closes the stream.
-
-* `triton_grpc_error` : The header value needs to be set to true while starting the stream.
-
-GRPC status codes can be used for better visibility and monitoring. For more details, see [gRPC Status Codes](https://grpc.io/docs/guides/status-codes/)
-
-For client-side documentation, see [Client-Side GRPC Status Codes](https://github.com/triton-inference-server/client/tree/main#GRPC-Status-Codes)
+Inference errors are reported in the `error_message` field of a
+`ModelStreamInferResponse`. The stream remains open for other inference
+requests. The legacy `triton_grpc_error` metadata no longer changes how
+the server reports inference errors. Clients that relied on an inference
+error to terminate the stream can handle the response error and cancel
+the stream explicitly. Unary RPCs and terminal errors such as
+cancellation and deadline expiry continue to use
+[gRPC status codes](https://grpc.io/docs/guides/status-codes/).
 
 #### GRPC Inference Handler Threads
 

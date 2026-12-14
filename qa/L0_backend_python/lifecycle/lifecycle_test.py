@@ -35,7 +35,6 @@ import requests
 sys.path.append("../../common")
 
 import queue
-import threading
 import time
 import unittest
 from functools import partial
@@ -242,177 +241,69 @@ class LifecycleTest(unittest.TestCase):
             initial_metrics_value,
         )
 
-    # Test grpc stream behavior when triton_grpc_error is set to true.
-    # Expected to close stream and return GRPC error when model returns error.
-    def test_triton_grpc_error_error_on(self):
-        model_name = "execute_grpc_error"
-        shape = [2, 2]
-        number_of_requests = 2
-        user_data = UserData()
-        triton_client = grpcclient.InferenceServerClient(f"{_tritonserver_ipaddr}:8001")
-        metadata = {"triton_grpc_error": "true"}
-        triton_client.start_stream(
-            callback=partial(callback, user_data), headers=metadata
-        )
-        stream_end = False
-        for _ in range(number_of_requests):
-            input_data = np.random.randn(*shape).astype(np.float32)
-            inputs = [
-                grpcclient.InferInput(
-                    "IN", input_data.shape, np_to_triton_dtype(input_data.dtype)
-                )
-            ]
-            inputs[0].set_data_from_numpy(input_data)
-            try:
-                triton_client.async_stream_infer(model_name=model_name, inputs=inputs)
-                result = user_data._completed_requests.get()
-                if type(result) == InferenceServerException:
-                    # execute_grpc_error intentionally returns error with StatusCode.INTERNAL status on 2nd request
-                    self.assertEqual(str(result.status()), "StatusCode.INTERNAL")
-                    stream_end = True
-                else:
-                    # Stream is not killed
-                    output_data = result.as_numpy("OUT")
-                    self.assertIsNotNone(output_data, "error: expected 'OUT'")
-            except Exception as e:
-                if stream_end == True:
-                    # We expect the stream to have closed
-                    self.assertTrue(
-                        True,
-                        "This should always pass as cancellation should succeed",
-                    )
-                else:
-                    self.assertFalse(
-                        True, "Unexpected Stream killed without Error from CORE"
-                    )
+    def test_legacy_grpc_error_header_keeps_stream_open(self):
+        input_data = np.array([1.0, 2.0], dtype=np.float32)
 
-    # Test grpc stream behavior when triton_grpc_error is set to true in multiple open streams.
-    # Expected to close stream and return GRPC error when model returns error.
-    def test_triton_grpc_error_multithreaded(self):
-        thread1 = threading.Thread(target=self.test_triton_grpc_error_error_on)
-        thread2 = threading.Thread(target=self.test_triton_grpc_error_error_on)
-        # Start the threads
-        thread1.start()
-        thread2.start()
-        # Wait for both threads to finish
-        thread1.join()
-        thread2.join()
+        def send(client, request_id, mode, enable_empty_final_response=False):
+            data_input = grpcclient.InferInput("IN", input_data.shape, "FP32")
+            data_input.set_data_from_numpy(input_data)
+            mode_input = grpcclient.InferInput("MODE", [1], "BYTES")
+            mode_input.set_data_from_numpy(np.array([mode.encode()], dtype=object))
+            client.async_stream_infer(
+                "decoupled_grpc_error",
+                [data_input, mode_input],
+                request_id=request_id,
+                enable_empty_final_response=enable_empty_final_response,
+            )
 
-    # Test grpc stream behavior when triton_grpc_error is set to true and subsequent stream is cancelled.
-    # Expected cancellation is successful.
-    def test_triton_grpc_error_cancel(self):
-        model_name = "execute_grpc_error"
-        shape = [2, 2]
-        number_of_requests = 1
-        user_data = UserData()
-        triton_server_url = (
-            f"{_tritonserver_ipaddr}:8001"  # Replace with your Triton server address
-        )
-        stream_end = False
-        triton_client = grpcclient.InferenceServerClient(triton_server_url)
-
-        metadata = {"triton_grpc_error": "true"}
-
-        triton_client.start_stream(
-            callback=partial(callback, user_data), headers=metadata
-        )
-
-        for i in range(number_of_requests):
-            input_data = np.random.randn(*shape).astype(np.float32)
-            inputs = [
-                grpcclient.InferInput(
-                    "IN", input_data.shape, np_to_triton_dtype(input_data.dtype)
-                )
-            ]
-            inputs[0].set_data_from_numpy(input_data)
-            try:
-                triton_client.async_stream_infer(model_name=model_name, inputs=inputs)
-                result = user_data._completed_requests.get()
-                if type(result) == InferenceServerException:
-                    stream_end = True
-                if i == 0:
-                    triton_client.stop_stream(cancel_requests=True)
-            except Exception as e:
-                if stream_end == True:
-                    # We expect the stream to have closed
-                    self.assertTrue(
-                        True,
-                        "This should always pass as cancellation should succeed",
-                    )
-                else:
-                    self.assertFalse(
-                        True, "Unexpected Stream killed without Error from CORE"
-                    )
-        self.assertTrue(
-            True,
-            "This should always pass as cancellation should succeed without any exception",
-        )
-
-    # Regression test for a segfault when a decoupled model sends an error
-    # response followed by a delayed FINAL flag with "triton_grpc_error" enabled.
-    # The error triggers stream closure, and the late FINAL callback must not
-    # crash by accessing a released state.
-    def test_triton_grpc_error_decoupled_delayed_final(self):
-        model_name = "decoupled_grpc_error"
-        shape = [2]
-        user_data = UserData()
-        metadata = {"triton_grpc_error": "true"}
-
-        for mode in [
-            "MODE_ERROR_ONLY",
-            "MODE_ERROR_FINAL",
-            "MODE_ERROR_WITH_DELAYED_FINAL",
-        ]:
-            triton_client = grpcclient.InferenceServerClient(
+        for error_mode in ("MODE_ERROR_FINAL", "MODE_ERROR_WITH_DELAYED_FINAL"):
+            with self.subTest(error_mode=error_mode), grpcclient.InferenceServerClient(
                 f"{_tritonserver_ipaddr}:8001"
-            )
-            triton_client.start_stream(
-                callback=partial(callback, user_data), headers=metadata
-            )
+            ) as client:
+                user_data = UserData()
+                replies = user_data._completed_requests
+                client.start_stream(
+                    callback=partial(callback, user_data),
+                    stream_timeout=30,
+                    headers={"triton_grpc_error": "true"},
+                )
 
-            input_data = np.random.randn(*shape).astype(np.float32)
-            mode_data = np.array([bytes(mode, "utf-8")], dtype=object)
-            inputs = [
-                grpcclient.InferInput(
-                    "IN", input_data.shape, np_to_triton_dtype(input_data.dtype)
-                ),
-                grpcclient.InferInput("MODE", mode_data.shape, "BYTES"),
-            ]
-            inputs[0].set_data_from_numpy(input_data)
-            inputs[1].set_data_from_numpy(mode_data)
-            triton_client.async_stream_infer(model_name=model_name, inputs=inputs)
+                send(client, "held", "MODE_HOLD")
+                ready = replies.get(timeout=5).get_response()
+                self.assertEqual(ready.id, "held")
+                self.assertFalse(ready.parameters["triton_final_response"].bool_param)
 
-            # The first response is always identical to the input data.
-            result = user_data._completed_requests.get()
-            output_data = result.as_numpy("OUT")
-            self.assertIsNotNone(output_data, "error: expected 'OUT'")
-            self.assertTrue(
-                np.array_equal(output_data, input_data),
-                "error: expected output {} to match input {}".format(
-                    output_data, input_data
-                ),
-            )
+                send(client, "error", error_mode, enable_empty_final_response=True)
+                self.assertEqual(replies.get(timeout=5).get_response().id, "error")
+                error = replies.get(timeout=5)
+                self.assertIsInstance(error, InferenceServerException)
+                self.assertIsNone(error.status())
+                self.assertIn("An error occurred during execution", str(error))
 
-            # The second response is the error response.
-            result = user_data._completed_requests.get()
-            self.assertIsInstance(result, InferenceServerException)
-            self.assertEqual(str(result.status()), "StatusCode.INTERNAL")
+                # Release the already pending sibling via a new request on this stream.
+                send(client, "release", "MODE_RELEASE")
+                expected_ids = {"held", "release"}
+                if error_mode == "MODE_ERROR_WITH_DELAYED_FINAL":
+                    expected_ids.add("error")
+                final_ids = set()
+                for _ in expected_ids:
+                    result = replies.get(timeout=5)
+                    response = result.get_response()
+                    self.assertTrue(
+                        response.parameters["triton_final_response"].bool_param
+                    )
+                    if response.id == "held":
+                        np.testing.assert_array_equal(
+                            result.as_numpy("OUT"), input_data
+                        )
+                    final_ids.add(response.id)
 
-            # Should not receive any subsequent responses.
-            with self.assertRaises(queue.Empty):
-                # Wait for the delayed FINAL flag (model sleeps 0.5s) plus buffer.
-                # Before the fix, the server would SIGSEGV here.
-                user_data._completed_requests.get(timeout=2)
+                self.assertEqual(final_ids, expected_ids)
+                client.stop_stream()
+                self.assertTrue(replies.empty())
 
-            # Verify the server is still alive after the delayed FINAL flag.
-            triton_client2 = grpcclient.InferenceServerClient(
-                f"{_tritonserver_ipaddr}:8001"
-            )
-            self.assertTrue(triton_client2.is_server_live())
-
-    # Test grpc stream behavior when triton_grpc_error is set to false
-    # and subsequent stream is NOT closed when error is reported from CORE
-    def test_triton_grpc_error_error_off(self):
+    # Cover the default error behavior for non-decoupled streaming.
+    def test_streaming_backend_errors_keep_stream_open(self):
         model_name = "execute_grpc_error"
         shape = [2, 2]
         number_of_requests = 4
@@ -431,8 +322,7 @@ class LifecycleTest(unittest.TestCase):
             triton_client.async_stream_infer(model_name=model_name, inputs=inputs)
             _ = user_data._completed_requests.get()
             response_counter += 1
-        # we expect response_counter == number_of_requests,
-        # which indicates that after the first reported grpc error stream did NOT close and mode != triton_grpc_error
+        # The stream should deliver a response for each request.
         self.assertEqual(response_counter, number_of_requests)
 
 

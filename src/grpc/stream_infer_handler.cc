@@ -218,7 +218,6 @@ ModelStreamInferHandler::Process(
       state->context_->responder_->Finish(status, state);
       return !finished;
     }
-    state->context_->ExtractStateFromHeaders(state);
   } else if (state->step_ == Steps::READ) {
     TRITONSERVER_Error* err = nullptr;
     const inference::ModelInferRequest& request = state->request_;
@@ -659,27 +658,6 @@ ModelStreamInferHandler::StreamInferResponseComplete(
       static_cast<ResponseReleasePayload*>(userp));
   auto state = response_release_payload->state_;
 
-  // In triton_grpc_error mode, WriteGRPCErrorResponse closes the stream on
-  // the first error and sets grpc_stream_closed_. The backend may still send
-  // subsequent responses or the FINAL flag — safely discard them here.
-  // This flag is checked instead of state->context_ to avoid a race with
-  // the CQ thread that may release the state (setting context_ to nullptr)
-  // concurrently.
-  if (response_release_payload->triton_grpc_error_ &&
-      response_release_payload->grpc_stream_closed_.load()) {
-    LOG_VERBOSE(1)
-        << "ModelStreamInferHandler::StreamInferResponseComplete, "
-        << "skipping callback after stream closed (triton_grpc_error mode)";
-    if (iresponse != nullptr) {
-      LOG_TRITONSERVER_ERROR(
-          TRITONSERVER_InferenceResponseDelete(iresponse),
-          "deleting GRPC inference response");
-    }
-    if (flags & TRITONSERVER_RESPONSE_COMPLETE_FINAL) {
-      delete response_release_payload;
-    }
-    return;
-  }
   // Increment the callback index
   uint32_t response_index = state->cb_count_++;
 
@@ -763,27 +741,6 @@ ModelStreamInferHandler::StreamInferResponseComplete(
       response->mutable_infer_response()->Clear();
       response->set_error_message(status.error_message());
       LOG_VERBOSE(1) << "Failed for ID: " << log_request_id << std::endl;
-      if (state->context_->gRPCErrorTracker_->triton_grpc_error_) {
-        state->status_ = status;
-        // Finish only once, if backend ignores cancellation
-        LOG_VERBOSE(1) << "GRPC streaming error detected with status: "
-                       << status.error_code() << "Closing stream connection."
-                       << std::endl;
-        // Mark the stream as closed BEFORE calling WriteGRPCErrorResponse,
-        // which triggers Finish() and eventual state release. Subsequent
-        // callbacks from the backend will see this flag and bail out
-        // without touching the (potentially released) state.
-        response_release_payload->grpc_stream_closed_.store(true);
-        state->context_->WriteGRPCErrorResponse(state);
-        TRITONSERVER_ErrorDelete(err);
-        LOG_TRITONSERVER_ERROR(
-            TRITONSERVER_InferenceResponseDelete(iresponse),
-            "deleting GRPC inference response");
-        if (flags & TRITONSERVER_RESPONSE_COMPLETE_FINAL) {
-          delete response_release_payload;
-        }
-        return;
-      }
     }
 
     TRITONSERVER_ErrorDelete(err);
@@ -910,44 +867,6 @@ ModelStreamInferHandler::StreamInferResponseComplete(
   if (is_complete) {
     delete response_release_payload;
   }
-}
-
-// Changes the state of grpc_stream_error_state_ to ERROR_HANDLING_COMPLETE,
-// indicating we have closed the stream and initiated the cancel flow
-void
-gRPCErrorTracker::MarkGRPCErrorHandlingComplete()
-{
-  grpc_stream_error_state_ = TritonGRPCErrorSteps::ERROR_HANDLING_COMPLETE;
-}
-
-// Returns true ONLY when GRPC_ERROR from CORE is waiting to be processed.
-bool
-gRPCErrorTracker::CheckAndUpdateGRPCError()
-{
-  if (grpc_stream_error_state_ == TritonGRPCErrorSteps::ERROR_ENCOUNTERED) {
-    // Change the state to ERROR_HANDLING_COMPLETE as we have called
-    // HandleCancellation
-    MarkGRPCErrorHandlingComplete();
-    return true;
-  }
-  return false;
-}
-
-// Marks error after it has been responded to
-void
-gRPCErrorTracker::MarkGRPCErrorEncountered()
-{
-  grpc_stream_error_state_ = TritonGRPCErrorSteps::ERROR_ENCOUNTERED;
-}
-
-// Checks if error already responded to in triton_grpc_error mode
-bool
-gRPCErrorTracker::GRPCErrorEncountered()
-{
-  if (grpc_stream_error_state_ == TritonGRPCErrorSteps::NONE) {
-    return false;
-  }
-  return true;
 }
 
 }}}  // namespace triton::server::grpc
