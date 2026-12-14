@@ -30,14 +30,17 @@ import sys
 
 sys.path.append("../common")
 
-import json
-import unittest
+import json  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+import unittest  # noqa: E402
 
-import mlflow.onnx
-import numpy as np
-import onnx
-import test_util as tu
-from mlflow.deployments import get_deploy_client
+import mlflow.onnx  # noqa: E402
+import numpy as np  # noqa: E402
+import onnx  # noqa: E402
+import test_util as tu  # noqa: E402
+from mlflow.deployments import get_deploy_client  # noqa: E402
 
 
 class PluginTest(tu.TestResultCollector):
@@ -99,11 +102,20 @@ class PluginTest(tu.TestResultCollector):
         config_path = (
             "./mlflow-triton-plugin/examples/onnx_float32_int32_int32/config.pbtxt"
         )
+        # Save the model and the extra file into one directory, log it as run
+        # artifacts and register it. Since mlflow 3, log_model() stores the model
+        # apart from the run's artifacts, so a later log_artifact() call would
+        # not be part of the registered model.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            model_dir = os.path.join(tmp_dir, "triton")
+            mlflow.onnx.save_model(model, model_dir)
+            shutil.copy(config_path, model_dir)
+            with mlflow.start_run() as run:
+                mlflow.log_artifacts(model_dir, "triton")
         # Use a different name to ensure the plugin operates on correct model
-        mlflow.onnx.log_model(
-            model, "triton", registered_model_name="onnx_model_with_files"
+        mlflow.register_model(
+            f"runs:/{run.info.run_id}/triton", "onnx_model_with_files"
         )
-        mlflow.log_artifact(config_path, "triton")
 
         self._validate_deployment("onnx_model_with_files")
 
@@ -136,8 +148,8 @@ class PluginTest(tu.TestResultCollector):
             "model123",
             # "model  OAI",   TRI-769: Fix this test case
             "model.version1",
-            "...",
-            "..my_model",
+            # "..." and "..my_model" are rejected by mlflow's own model registry
+            # since mlflow 3, so they cannot be registered for deployment.
             "model..1",
             "model....1",
         ]
