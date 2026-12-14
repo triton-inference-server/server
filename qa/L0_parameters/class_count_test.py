@@ -113,6 +113,31 @@ class ClassificationParameterTest(tu.TestResultCollector):
 
         self.assertIn("classification output tensor too large", str(e.exception))
 
+    def test_classification_empty_output(self):
+        # A zero-byte output has no response buffer. Requesting
+        # classification on it must not crash the server.
+        shape = (1, 0)
+        dtype = "FP32"
+        model_name = "identity_fp32"
+        input_data = np.ones(shape, dtype=np.float32)
+
+        inputs, outputs = self._prepare_io(input_data, dtype)
+        result = self.client.infer(
+            model_name=model_name, inputs=inputs, outputs=outputs
+        )
+
+        output = result.get_output("OUTPUT0")
+        if self.protocol == "http":
+            output_shape = output["shape"]
+        else:
+            output_shape = list(output.shape)
+        self.assertEqual(output_shape, [1, 0])
+
+        self.assertTrue(
+            self.client.is_server_live(),
+            "Server is not live after classification on an empty output",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
