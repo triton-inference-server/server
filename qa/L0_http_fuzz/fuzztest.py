@@ -46,7 +46,9 @@ def _setrlimit_best_effort(res, limits):
     try:
         _setrlimit(res, limits)
     except ValueError:
-        pass
+        # Keep the container's capped core limit; re-raise for anything else.
+        if res != resource.RLIMIT_CORE:
+            raise
 
 
 resource.setrlimit = _setrlimit_best_effort
