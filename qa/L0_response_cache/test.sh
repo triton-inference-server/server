@@ -99,7 +99,15 @@ function start_redis() {
     --loglevel debug
 
   # Check redis server is running
-  REDIS_PING_RESPONSE=$(redis-cli -h ${TRITON_REDIS_HOST} -p ${TRITON_REDIS_PORT} ping)
+  # Daemonized redis-server may not be listening yet; retry and never abort under set -e
+  REDIS_PING_RESPONSE=""
+  for i in $(seq 1 30); do
+    REDIS_PING_RESPONSE=$(redis-cli -h ${TRITON_REDIS_HOST} -p ${TRITON_REDIS_PORT} ping 2>/dev/null || true)
+    if [ "${REDIS_PING_RESPONSE}" == "PONG" ]; then
+      break
+    fi
+    sleep 1
+  done
   if [ "${REDIS_PING_RESPONSE}" == "PONG" ]; then
     echo "Redis successfully started in background"
   else
@@ -111,6 +119,11 @@ function start_redis() {
 function stop_redis() {
   echo "Stopping Redis server..."
   redis-cli -h "${TRITON_REDIS_HOST}" -p "${TRITON_REDIS_PORT}" shutdown || true
+  # Wait for the old server to release the port before a restart
+  for i in $(seq 1 30); do
+    redis-cli -h "${TRITON_REDIS_HOST}" -p "${TRITON_REDIS_PORT}" ping >/dev/null 2>&1 || break
+    sleep 1
+  done
   echo "Redis server shutdown"
 }
 
