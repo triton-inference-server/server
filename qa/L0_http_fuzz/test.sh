@@ -55,8 +55,12 @@ SERVER=/opt/tritonserver/bin/tritonserver
 SERVER_ARGS="--model-repository=$DATADIR"
 source ../common/util.sh
 
-# boofuzz 0.4.x supports the image's default Python, so no separate env is needed.
+# boofuzz 0.4.x supports the image's default Python; no separate env needed.
 pip3 install boofuzz==0.4.2
+if [ $? -ne 0 ]; then
+    echo -e "\n***\n*** Failed to install boofuzz\n***"
+    exit 1
+fi
 
 run_server
 if [ "$SERVER_PID" == "0" ]; then

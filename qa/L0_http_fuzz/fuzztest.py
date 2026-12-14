@@ -50,21 +50,22 @@ def _setrlimit_best_effort(res, limits):
 
 
 resource.setrlimit = _setrlimit_best_effort
-from boofuzz import (  # noqa: E402
-    FuzzLoggerCsv,
-    Session,
-    Target,
-    TCPSocketConnection,
-    s_block,
-    s_delim,
-    s_get,
-    s_group,
-    s_initialize,
-    s_static,
-    s_string,
-)
-
-resource.setrlimit = _setrlimit
+try:
+    from boofuzz import (  # noqa: E402
+        FuzzLoggerCsv,
+        Session,
+        Target,
+        TCPSocketConnection,
+        s_block,
+        s_delim,
+        s_get,
+        s_group,
+        s_initialize,
+        s_static,
+        s_string,
+    )
+finally:
+    resource.setrlimit = _setrlimit
 
 
 class FuzzTest(tu.TestResultCollector):
