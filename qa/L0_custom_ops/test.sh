@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2019-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -62,7 +62,16 @@ SERVER_ARGS="--model-repository=/data/inferenceserver/${REPO_VERSION}/qa_custom_
 # FIXME: Pre-loading the python library system to satisfy the symbol definitions
 # as the custom op library is built with different python version within
 # pytorch container. See DLIS-4152.
-SERVER_LD_PRELOAD="/usr/lib/x86_64-linux-gnu/libpython3.12.so.1:/data/inferenceserver/${REPO_VERSION}/qa_custom_ops/libtorch_custom_ops/libtorch_modulo/custom_modulo.so"
+# The image's python3 minor version differs across releases (3.12 on Ubuntu
+# 24.04, 3.14 on 26.04), so locate the matching shared library at runtime.
+PY_VERSION=$(python3 -c 'import sys; print("{}.{}".format(*sys.version_info[:2]))')
+LIBPYTHON=$(ldconfig -p | awk -v lib="libpython${PY_VERSION}.so.1" 'index($1, lib) == 1 {print $NF; exit}')
+if [ -z "$LIBPYTHON" ] || [ ! -f "$LIBPYTHON" ]; then
+    echo -e "\n***\n*** libpython${PY_VERSION}.so.1 not found in the image\n***"
+    echo -e "\n***\n*** Test Failed\n***"
+    exit 1
+fi
+SERVER_LD_PRELOAD="${LIBPYTHON}:/data/inferenceserver/${REPO_VERSION}/qa_custom_ops/libtorch_custom_ops/libtorch_modulo/custom_modulo.so"
 run_server
 if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
