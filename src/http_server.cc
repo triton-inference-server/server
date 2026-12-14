@@ -4316,14 +4316,22 @@ HTTPAPIServer::InferRequestClass::FinalizeResponse(
       RETURN_IF_ERR(shape_json.AppendUInt(actual_class_count));
       RETURN_IF_ERR(output_json.Add("shape", std::move(shape_json)));
 
-      evbuffer_free(info->evbuffer_);
-      info->evbuffer_ = nullptr;
+      // A zero-byte output has no evbuffer to free.
+      if (info->evbuffer_ != nullptr) {
+        evbuffer_free(info->evbuffer_);
+        info->evbuffer_ = nullptr;
+      }
 
-      void* buffer;
       byte_size = serialized.size();
-      RETURN_IF_ERR(AllocEVBuffer(byte_size, &info->evbuffer_, &buffer));
-      memcpy(buffer, serialized.c_str(), byte_size);
-      base = reinterpret_cast<const void*>(buffer);
+      if (byte_size > 0) {
+        void* buffer;
+        RETURN_IF_ERR(AllocEVBuffer(byte_size, &info->evbuffer_, &buffer));
+        memcpy(buffer, serialized.c_str(), byte_size);
+        base = reinterpret_cast<const void*>(buffer);
+      } else {
+        // An empty result needs no buffer.
+        base = nullptr;
+      }
       datatype = TRITONSERVER_TYPE_BYTES;
     } else {
       const char* datatype_str = TRITONSERVER_DataTypeString(datatype);
