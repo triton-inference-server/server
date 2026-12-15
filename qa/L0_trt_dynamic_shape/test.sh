@@ -150,6 +150,7 @@ kill $SERVER_PID
 wait $SERVER_PID
 
 # TrtDynamicShapeTest.test_load_default_optimization_profile
+SERVER_ARGS+=" --model-control-mode=explicit --load-model=plan_float32_float32_float32 --metrics-interval-ms=100"
 CLIENT_LOG="./test_load_default_optimization_profile.client.log"
 SERVER_LOG="./test_load_default_optimization_profile.inference_server.log"
 cp config.pbtxt ${DATADIR}/plan_float32_float32_float32/config.pbtxt && \
@@ -163,13 +164,14 @@ if [ "$SERVER_PID" == "0" ]; then
 fi
 
 set +e
-python $TRT_OP_TEST TrtDynamicShapeTest.test_load_default_optimization_profile >>$CLIENT_LOG 2>&1
+python $TRT_OP_TEST TrtDynamicShapeTest.test_load_default_optimization_profile \
+    TrtDynamicShapeTest.test_pinned_input_buffer_reuse >>$CLIENT_LOG 2>&1
 if [ $? -ne 0 ]; then
     echo -e "\n***\n*** Test Failed\n***"
     cat $CLIENT_LOG
     RET=1
 else
-    check_test_results $TEST_RESULT_FILE 1
+    check_test_results $TEST_RESULT_FILE 2
     if [ $? -ne 0 ]; then
         cat $CLIENT_LOG
         echo -e "\n***\n*** Test Result Verification Failed\n***"

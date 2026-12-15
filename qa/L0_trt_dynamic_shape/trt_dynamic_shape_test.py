@@ -26,7 +26,13 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import asyncio
+import json
+import os
+import re
 import sys
+import time
+from urllib.request import urlopen
 
 sys.path.append("../common")
 
@@ -35,6 +41,7 @@ import unittest
 import infer_util as iu
 import numpy as np
 import test_util as tu
+import tritonclient.http.aio as asynchttpclient
 import tritonhttpclient
 from tritonclientutils import InferenceServerException
 
@@ -109,6 +116,86 @@ class TrtDynamicShapeTest(tu.TestResultCollector):
                 "model expected the shape of dimension 1 to be between 1 and 33 but received 34"
                 in ex.message()
             )
+
+    @unittest.skipIf(
+        os.environ.get("TEST_JETSON") == "1", "requires host-to-device staging"
+    )
+    def test_pinned_input_buffer_reuse(self):
+        def check_pinned_bytes(expected):
+            # The server polls this gauge every 100 ms. An immediate zero can
+            # still be the sample from before inference.
+            if expected == 0:
+                time.sleep(0.2)
+            deadline = time.monotonic() + 5
+            while True:
+                with urlopen("http://localhost:8002/metrics", timeout=5) as response:
+                    metrics = response.read().decode()
+                match = re.search(
+                    r"^nv_pinned_memory_pool_used_bytes (\S+)", metrics, re.M
+                )
+                self.assertIsNotNone(match, "pinned memory usage metric is missing")
+                observed = float(match.group(1))
+                if observed == expected or time.monotonic() >= deadline:
+                    self.assertEqual(observed, expected, "idle pinned memory usage")
+                    return
+                time.sleep(0.1)
+
+        model = tu.get_model_name("plan", self.dtype_, self.dtype_, self.dtype_)
+        with tritonhttpclient.InferenceServerClient("localhost:8000") as client:
+            config = client.get_model_config(model)
+            client.unload_model(model)
+            config["version_policy"] = {"specific": {"versions": [1]}}
+            config["instance_group"] = [
+                {"kind": "KIND_GPU", "count": 1, "profile": ["0"]}
+            ]
+            config.setdefault("optimization", {})["eager_batching"] = True
+            # Profile 0 has two FP32 inputs of at most [8, 33] each.
+            # Each 1,056-byte input rounds up to 1,280 bytes for staging.
+            for setting, expected in ((None, 0), ("512", 512), ("auto", 2560)):
+                with self.subTest(setting=setting):
+                    config["parameters"] = {}
+                    if setting is not None:
+                        config["parameters"]["instance_pinned_input_buffer_reuse"] = {
+                            "string_value": setting
+                        }
+                    client.load_model(model, config=json.dumps(config))
+                    try:
+                        for shape in ((1, 8), (8, 33), (1, 16)):
+                            iu.infer_exact(
+                                self,
+                                "plan",
+                                shape,
+                                shape[0],
+                                self.dtype_,
+                                self.dtype_,
+                                self.dtype_,
+                                model_version=1,
+                                use_grpc=False,
+                                use_streaming=False,
+                                use_http_json_tensors=False,
+                            )
+                        asyncio.run(self._check_concurrent_inputs(model))
+                        check_pinned_bytes(expected)
+                    finally:
+                        client.unload_model(model)
+                    check_pinned_bytes(0)
+
+    async def _check_concurrent_inputs(self, model):
+        async def check_request(client, tag):
+            # Each request fills max_batch_size, so they require separate executions.
+            a = np.arange(8 * 33, dtype=np.float32).reshape(8, 33) + 1000 * tag
+            b = np.full_like(a, 3 * tag)
+            inputs = []
+            for name, data in (("INPUT0", a), ("INPUT1", b)):
+                tensor = asynchttpclient.InferInput(name, data.shape, "FP32")
+                tensor.set_data_from_numpy(data)
+                inputs.append(tensor)
+            result = await client.infer(model, inputs, model_version="1")
+            np.testing.assert_array_equal(result.as_numpy("OUTPUT0"), a + b)
+            np.testing.assert_array_equal(result.as_numpy("OUTPUT1"), a - b)
+
+        async with asynchttpclient.InferenceServerClient("localhost:8000") as client:
+            await asyncio.gather(check_request(client, 1), check_request(client, 2))
 
     def test_select_optimization_profile(self):
         # Different profile has different optimized input shape
