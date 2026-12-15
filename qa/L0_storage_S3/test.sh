@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright (c) 2018-2025, NVIDIA CORPORATION. All rights reserved.
+# Copyright (c) 2018-2026, NVIDIA CORPORATION. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -488,7 +488,10 @@ for i in {1..1050}; do
     touch models/model/0${i}.txt
 done
 
-# Provide extended timeout to allow >1000 files to be loaded
+# Provide extended timeout to allow >1000 files to be loaded. The server
+# lists and downloads each S3 object serially, so with ~0.5s per request
+# startup takes ~20 minutes and regularly exceeds the default 600s.
+SERVER_TIMEOUT=1800
 SERVER_ARGS="--model-repository=$BUCKET_URL --exit-timeout-secs=600 --model-control-mode=none"
 SERVER_LOG=$SERVER_LOG_BASE.many_files.log
 
