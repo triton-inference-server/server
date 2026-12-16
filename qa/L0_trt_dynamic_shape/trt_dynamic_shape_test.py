@@ -117,29 +117,74 @@ class TrtDynamicShapeTest(tu.TestResultCollector):
                 in ex.message()
             )
 
+    def _check_pinned_bytes(self, expected):
+        # The server polls this gauge every 100 ms. An immediate zero can
+        # still be the sample from before inference.
+        if expected == 0:
+            time.sleep(0.2)
+        deadline = time.monotonic() + 5
+        while True:
+            with urlopen("http://localhost:8002/metrics", timeout=5) as response:
+                metrics = response.read().decode()
+            match = re.search(r"^nv_pinned_memory_pool_used_bytes (\S+)", metrics, re.M)
+            self.assertIsNotNone(match, "pinned memory usage metric is missing")
+            observed = float(match.group(1))
+            if observed == expected or time.monotonic() >= deadline:
+                self.assertEqual(observed, expected, "idle pinned memory usage")
+                return
+            time.sleep(0.1)
+
+    @unittest.skipIf(
+        os.environ.get("TEST_JETSON") == "1", "requires host-to-device staging"
+    )
+    def test_pinned_input_buffer_profiles(self):
+        model = "pinned_input_profiles"
+        config = {
+            "backend": "tensorrt",
+            "max_batch_size": 0,
+            "input": [
+                {"name": f"INPUT{i}", "data_type": "TYPE_FP32", "dims": [-1]}
+                for i in range(3)
+            ],
+            "parameters": {
+                "instance_pinned_input_buffer_reuse": {"string_value": "auto"}
+            },
+        }
+        with tritonhttpclient.InferenceServerClient("localhost:8000") as client:
+            for profiles, expected_kib in ((["0", "1"], 120), (["0"], 110)):
+                with self.subTest(profiles=profiles):
+                    config["instance_group"] = [
+                        {"kind": "KIND_GPU", "count": 1, "profile": profiles}
+                    ]
+                    client.load_model(model, config=json.dumps(config))
+                    try:
+                        for profile in profiles:
+                            # Each request fits only the indicated profile.
+                            sizes = (1, 20480, 1) if profile == "0" else (25344, 1, 1)
+                            inputs = []
+                            expected = []
+                            for i, size in enumerate(sizes):
+                                data = np.arange(size, dtype=np.float32) + i
+                                tensor = tritonhttpclient.InferInput(
+                                    f"INPUT{i}", data.shape, "FP32"
+                                )
+                                tensor.set_data_from_numpy(data)
+                                inputs.append(tensor)
+                                expected.append(data)
+                            result = client.infer(model, inputs)
+                            for i, data in enumerate(expected):
+                                np.testing.assert_array_equal(
+                                    result.as_numpy(f"OUTPUT{i}"), data
+                                )
+                        self._check_pinned_bytes(expected_kib * 1024)
+                    finally:
+                        client.unload_model(model)
+                    self._check_pinned_bytes(0)
+
     @unittest.skipIf(
         os.environ.get("TEST_JETSON") == "1", "requires host-to-device staging"
     )
     def test_pinned_input_buffer_reuse(self):
-        def check_pinned_bytes(expected):
-            # The server polls this gauge every 100 ms. An immediate zero can
-            # still be the sample from before inference.
-            if expected == 0:
-                time.sleep(0.2)
-            deadline = time.monotonic() + 5
-            while True:
-                with urlopen("http://localhost:8002/metrics", timeout=5) as response:
-                    metrics = response.read().decode()
-                match = re.search(
-                    r"^nv_pinned_memory_pool_used_bytes (\S+)", metrics, re.M
-                )
-                self.assertIsNotNone(match, "pinned memory usage metric is missing")
-                observed = float(match.group(1))
-                if observed == expected or time.monotonic() >= deadline:
-                    self.assertEqual(observed, expected, "idle pinned memory usage")
-                    return
-                time.sleep(0.1)
-
         model = tu.get_model_name("plan", self.dtype_, self.dtype_, self.dtype_)
         with tritonhttpclient.InferenceServerClient("localhost:8000") as client:
             config = client.get_model_config(model)
@@ -175,10 +220,22 @@ class TrtDynamicShapeTest(tu.TestResultCollector):
                                 use_http_json_tensors=False,
                             )
                         asyncio.run(self._check_concurrent_inputs(model))
-                        check_pinned_bytes(expected)
+                        self._check_pinned_bytes(expected)
                     finally:
                         client.unload_model(model)
-                    check_pinned_bytes(0)
+                    self._check_pinned_bytes(0)
+
+            # A 1 MiB reservation cannot fit in the 512 KiB server pool.
+            # Both requests must succeed. The launcher checks for a single
+            # reservation warning from this instance across those requests.
+            config["parameters"]["instance_pinned_input_buffer_reuse"] = {
+                "string_value": "1048576"
+            }
+            client.load_model(model, config=json.dumps(config))
+            try:
+                asyncio.run(self._check_concurrent_inputs(model))
+            finally:
+                client.unload_model(model)
 
     async def _check_concurrent_inputs(self, model):
         async def check_request(client, tag):
