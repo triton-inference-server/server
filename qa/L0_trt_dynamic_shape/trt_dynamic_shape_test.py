@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-# Copyright 2019-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -32,18 +32,18 @@ import os
 import re
 import sys
 import time
+import unittest
 from urllib.request import urlopen
 
-sys.path.append("../common")
-
-import unittest
-
-import infer_util as iu
 import numpy as np
-import test_util as tu
 import tritonclient.http.aio as asynchttpclient
 import tritonhttpclient
 from tritonclientutils import InferenceServerException
+
+sys.path.append("../common")
+
+import infer_util as iu  # noqa: E402
+import test_util as tu  # noqa: E402
 
 
 class TrtDynamicShapeTest(tu.TestResultCollector):
