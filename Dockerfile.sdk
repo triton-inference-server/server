@@ -61,6 +61,10 @@ FROM ${BASE_IMAGE} AS sdk_build
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PIP_BREAK_SYSTEM_PACKAGES=1 CMAKE_POLICY_VERSION_MINIMUM=3.5
 
+# OpenCV: install only the modules image_client needs (core, imgproc, imgcodecs).
+# Do not install libopencv-dev or libopencv-highgui-dev: they depend on
+# libopencv-videoio, which pulls in Ubuntu's FFmpeg (libav*, libsw*) and its
+# codec libraries (x264, x265, libvpx, libdvd*). The SDK image must not ship them.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
             autoconf \
@@ -73,7 +77,8 @@ RUN apt-get update && \
             libb64-dev \
             libgoogle-perftools-dev \
             libopencv-core-dev \
-            libopencv-dev \
+            libopencv-imgcodecs-dev \
+            libopencv-imgproc-dev \
             libssl-dev \
             libtool \
             openjdk-11-jdk \
@@ -181,7 +186,8 @@ RUN --mount=type=secret,id=apt_sources,target=/etc/apt/sources.list.d/nvidia-art
             libb64-dev \
             libgoogle-perftools-dev \
             libopencv-core-dev \
-            libopencv-dev \
+            libopencv-imgcodecs-dev \
+            libopencv-imgproc-dev \
             libssl-dev \
             libtool \
             maven \
