@@ -421,7 +421,7 @@ cp ../python_models/identity_fp32/config.pbtxt ./models/non_existent_model/confi
 (cd models/non_existent_model && \
           sed -i "s/^name:.*/name: \"non_existent_model\"/" config.pbtxt)
 
-ERROR_MESSAGE_1="Failed to preinitialize Python stub: Python model file not found in '`pwd`/models/non_existent_model/1/model.py'"
+ERROR_MESSAGE_1="Python model file not found in '`pwd`/models/non_existent_model/1/model.py'"
 ERROR_MESSAGE_2="failed to load 'non_existent_model'"
 
 for test_mode in "default" "auto_config_disabled"; do
