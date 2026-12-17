@@ -29,17 +29,19 @@
 import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 
 sys.path.append("../../common")
 
-import unittest
+import unittest  # noqa: E402
 
-import numpy as np
-import shm_util
-import tritonclient.http as httpclient
-from tritonclient.utils import *
+import numpy as np  # noqa: E402
+import shm_util  # noqa: E402
+import tritonclient.http as httpclient  # noqa: E402
+from tritonclient.utils import InferenceServerException  # noqa: E402
 
 # By default, find tritonserver on "localhost", but for windows tests
 # we overwrite the IP address with the TRITONSERVER_IPADDR envvar
@@ -57,7 +59,7 @@ class ExplicitModelTest(unittest.TestCase):
         input0_data = np.expand_dims(input0_data, axis=0)
         inputs[0].set_data_from_numpy(input0_data)
 
-        with self._shm_leak_detector.Probe() as shm_probe:
+        with self._shm_leak_detector.Probe():
             result = client.infer(
                 model_name=model_name,
                 inputs=inputs,
@@ -84,6 +86,47 @@ class ExplicitModelTest(unittest.TestCase):
                 client.unload_model(model_name)
                 self.assertFalse(client.is_model_ready(model_name))
                 self.assertFalse(client.is_model_ready(ensemble_model_name))
+
+    def test_model_load_missing_model_file(self):
+        # The model directory has no model.py. The load must fail right away
+        # and name the missing file, and the model must load once the file
+        # is there.
+        model_name = "missing_model_file"
+        model_file = os.path.join("models", model_name, "1", "model.py")
+        expected_error = "Python model file not found in"
+        expected_path = os.path.join(model_name, "1", "model.py")
+        with httpclient.InferenceServerClient(f"{_tritonserver_ipaddr}:8000") as client:
+            start_time = time.time()
+            with self.assertRaises(InferenceServerException) as e:
+                client.load_model(model_name)
+            elapsed_time = time.time() - start_time
+            self.assertIn(expected_error, str(e.exception))
+            self.assertIn(expected_path, str(e.exception))
+            self.assertLess(elapsed_time, 5)
+            self.assertFalse(client.is_model_ready(model_name))
+
+            index = [
+                model
+                for model in client.get_model_repository_index()
+                if model["name"] == model_name
+            ]
+            self.assertEqual(len(index), 1)
+            self.assertEqual(index[0]["state"], "UNAVAILABLE")
+            self.assertIn(expected_error, index[0]["reason"])
+            self.assertIn(expected_path, index[0]["reason"])
+
+            client.unload_model(model_name)
+            shutil.copyfile(
+                os.path.join("models", "identity_fp32", "1", "model.py"), model_file
+            )
+            try:
+                client.load_model(model_name)
+                self.assertTrue(client.is_model_ready(model_name))
+                self.send_identity_request(client, model_name)
+                client.unload_model(model_name)
+                self.assertFalse(client.is_model_ready(model_name))
+            finally:
+                os.remove(model_file)
 
 
 class ModelIDValidationTest(unittest.TestCase):
