@@ -372,21 +372,40 @@ SharedMemoryManager::RegisterSystemSharedMemory(
 
   RETURN_IF_ERR(OpenSharedMemoryRegion(shm_key, &shm_fd));
 
+  // A failed registration is not tracked in 'shared_memory_map_', so the
+  // descriptor must be closed on every error path.
+
   // Enforce that registered region is in-bounds of shm file object.
-  RETURN_IF_ERR(
-      CheckSharedMemoryRegionSize(name, shm_key, shm_fd, offset, byte_size));
+  TRITONSERVER_Error* err_check =
+      CheckSharedMemoryRegionSize(name, shm_key, shm_fd, offset, byte_size);
+  if (err_check != nullptr) {
+    TRITONSERVER_Error* err_close = CloseSharedMemoryRegion(shm_fd);
+    if (err_close != nullptr) {
+      LOG_ERROR << "shared memory region '" << name
+                << "': " << TRITONSERVER_ErrorMessage(err_close);
+      TRITONSERVER_ErrorDelete(err_close);
+    }
+    return err_check;
+  }
 
   // Mmap and then close the shared memory descriptor
   TRITONSERVER_Error* err_mmap =
       MapSharedMemory(shm_fd, offset, byte_size, &mapped_addr);
   TRITONSERVER_Error* err_close = CloseSharedMemoryRegion(shm_fd);
   if (err_mmap != nullptr) {
-    return TRITONSERVER_ErrorNew(
+    TRITONSERVER_Error* err = TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_INVALID_ARG,
         std::string(
             "failed to register shared memory region '" + name +
             "': " + TRITONSERVER_ErrorMessage(err_mmap))
             .c_str());
+    TRITONSERVER_ErrorDelete(err_mmap);
+    if (err_close != nullptr) {
+      LOG_ERROR << "shared memory region '" << name
+                << "': " << TRITONSERVER_ErrorMessage(err_close);
+      TRITONSERVER_ErrorDelete(err_close);
+    }
+    return err;
   }
 
   if (err_close != nullptr) {

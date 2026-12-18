@@ -30,19 +30,19 @@ import sys
 
 sys.path.append("../common")
 
-import os
-import time
-import unittest
-from functools import partial
+import os  # noqa: E402
+import time  # noqa: E402
+import unittest  # noqa: E402
+from functools import partial  # noqa: E402
 
-import infer_util as iu
-import numpy as np
-import psutil
-import test_util as tu
-import tritonclient.grpc as grpcclient
-import tritonclient.http as httpclient
-import tritonclient.utils.shared_memory as shm
-from tritonclient import utils
+import infer_util as iu  # noqa: E402
+import numpy as np  # noqa: E402
+import psutil  # noqa: E402
+import test_util as tu  # noqa: E402
+import tritonclient.grpc as grpcclient  # noqa: E402
+import tritonclient.http as httpclient  # noqa: E402
+import tritonclient.utils.shared_memory as shm  # noqa: E402
+from tritonclient import utils  # noqa: E402
 
 
 class SystemSharedMemoryTestBase(tu.TestResultCollector):
@@ -571,6 +571,57 @@ class SharedMemoryTest(SystemSharedMemoryTestBase):
                 register_byte_size=0,
                 register_offset=create_byte_size + 1,
             )
+
+    def _count_server_fds_for_shm(self, server_pid, shm_key):
+        fd_dir = f"/proc/{server_pid}/fd"
+        target = "/dev/shm" + shm_key
+        count = 0
+        for fd in os.listdir(fd_dir):
+            try:
+                if os.readlink(os.path.join(fd_dir, fd)) == target:
+                    count += 1
+            except FileNotFoundError:
+                # The fd can disappear between listdir() and readlink() as the
+                # server opens/closes descriptors; ignore this transient race.
+                pass
+        return count
+
+    def test_register_failure_no_fd_leak(self):
+        """
+        Test that rejected registrations of an existing shm object do not leave
+        a file descriptor for that object open in the server.
+        """
+        server_pid = int(os.environ["SERVER_PID"])
+        shm_name = "fd_leak_data"
+        shm_key = "/fd_leak_data"
+        create_byte_size = self.SYS_PAGE_SIZE * 2
+        self._shm_handles.append(
+            shm.create_shared_memory_region(shm_name, shm_key, create_byte_size)
+        )
+
+        # (offset, byte_size, expected error): byte_size and offset out of
+        # bounds fail the size check, a misaligned offset fails mmap.
+        failing_args = [
+            (0, create_byte_size + 1, "invalid args"),
+            (create_byte_size + 1, 0, "invalid args"),
+            (1, self.DEFAULT_SHM_BYTE_SIZE, "unable to process address space"),
+        ]
+        num_attempts = 100
+        for offset, byte_size, expected_msg in failing_args:
+            with self.subTest(offset=offset, byte_size=byte_size):
+                for _ in range(num_attempts):
+                    with self.assertRaisesRegex(
+                        utils.InferenceServerException,
+                        f"failed to register shared memory region '{shm_name}'.*{expected_msg}",
+                    ):
+                        self.triton_client.register_system_shared_memory(
+                            shm_name, shm_key, byte_size, offset=offset
+                        )
+                self.assertEqual(
+                    self._count_server_fds_for_shm(server_pid, shm_key),
+                    0,
+                    f"server leaked file descriptors for '{shm_key}'",
+                )
 
     def test_python_client_leak(self):
         process = psutil.Process()

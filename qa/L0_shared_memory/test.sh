@@ -112,6 +112,7 @@ for i in \
         test_infer_byte_size_out_of_bound \
         test_infer_integer_overflow \
         test_register_out_of_bound \
+        test_register_failure_no_fd_leak \
         test_register_reserved_names \
         test_register_invalid_shm_key \
         test_python_client_leak; do
@@ -126,6 +127,7 @@ for i in \
         fi
 
         export CLIENT_TYPE=$client_type
+        export SERVER_PID
         TMP_CLIENT_LOG="./tmp_client.log"
         echo "Test: $i, client type: $client_type" >>$TMP_CLIENT_LOG
 
