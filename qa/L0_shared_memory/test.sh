@@ -111,6 +111,7 @@ for i in \
         test_infer_offset_out_of_bound \
         test_infer_byte_size_out_of_bound \
         test_infer_integer_overflow \
+        test_infer_after_backing_object_shrunk \
         test_register_out_of_bound \
         test_register_failure_no_fd_leak \
         test_register_reserved_names \
