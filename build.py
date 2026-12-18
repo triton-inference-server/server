@@ -65,7 +65,7 @@ import requests
 #      ORT OpenVINO version (use None to disable OpenVINO in ORT),
 #      Standalone OpenVINO version,
 #      DCGM version,
-#      TensorRT Model Connect repo tag (a branch until the SDK has official versions)
+#      TensorRT Model Connect release tag
 #     )
 #
 # Currently the OpenVINO versions used in ORT and standalone must
@@ -83,7 +83,7 @@ DEFAULT_TRITON_VERSION_MAP = {
     "ort_openvino_version": "2026.4.1",
     "standalone_openvino_version": "2026.4.1",
     "dcgm_version": "4.7.1-2",
-    "trt_model_connect_repo_tag": "main",
+    "trt_model_connect_repo_tag": "rel-0.1.0",
 }
 
 CORE_BACKENDS = ["ensemble"]
