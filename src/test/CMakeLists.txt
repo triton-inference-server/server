@@ -32,6 +32,72 @@ cmake_minimum_required (VERSION 3.31.8)
 find_package(GTest REQUIRED)
 
 #
+# Unit test for command-line option and model version numeric parsing
+#
+add_executable(
+  command_line_parser_test
+  command_line_parser_test.cc
+  ../command_line_parser.cc
+  ../common.cc
+)
+
+target_compile_features(
+  command_line_parser_test PRIVATE cxx_std_${TRITON_MIN_CXX_STANDARD}
+)
+target_compile_options(
+  command_line_parser_test
+  PRIVATE
+    -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations -Werror
+)
+target_include_directories(
+  command_line_parser_test
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${GTEST_INCLUDE_DIRS}
+)
+target_link_libraries(
+  command_line_parser_test
+  PRIVATE
+    b64
+    triton-common-json
+    triton-common-logging
+    triton-core-serverapi
+    triton-core-serverstub
+    GTest::gtest
+    GTest::gtest_main
+)
+
+if(${TRITON_ENABLE_LOGGING})
+  target_compile_definitions(
+    command_line_parser_test
+    PRIVATE TRITON_ENABLE_LOGGING=1
+  )
+endif() # TRITON_ENABLE_LOGGING
+
+if(${TRITON_ENABLE_HTTP})
+  target_compile_definitions(
+    command_line_parser_test
+    PRIVATE TRITON_ENABLE_HTTP=1
+  )
+  target_include_directories(
+    command_line_parser_test
+    PRIVATE
+      ${LIBEVENT_INCLUDE_DIRS}
+  )
+  target_link_libraries(
+    command_line_parser_test
+    PRIVATE
+      libevhtp::evhtp
+      re2::re2
+  )
+endif() # TRITON_ENABLE_HTTP
+
+install(
+  TARGETS command_line_parser_test
+  RUNTIME DESTINATION bin
+)
+
+#
 # Unit test for gRPC metadata propagation
 #
 if(${TRITON_ENABLE_GRPC} AND ${TRITON_ENABLE_TRACING} AND NOT WIN32)

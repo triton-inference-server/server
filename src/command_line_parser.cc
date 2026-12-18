@@ -95,7 +95,9 @@ getopt_long(
 #include <algorithm>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <string>
+#include <type_traits>
 
 #include "common.h"
 
@@ -116,41 +118,79 @@ namespace {
 template <typename T>
 T StringTo(const std::string& arg);
 
+template <typename T, typename Converter>
+T
+ParseNumber(const std::string& arg, Converter converter)
+{
+  if constexpr (std::is_unsigned_v<T>) {
+    const size_t first_non_whitespace = arg.find_first_not_of(" \t\n\r\f\v");
+    if ((first_non_whitespace != std::string::npos) &&
+        (arg[first_non_whitespace] == '-')) {
+      throw std::invalid_argument("negative value for unsigned type");
+    }
+  }
+
+  size_t consumed = 0;
+  const auto parsed = converter(arg, &consumed);
+  if (consumed != arg.size()) {
+    throw std::invalid_argument("trailing characters after numeric value");
+  }
+
+  if constexpr (std::is_unsigned_v<T>) {
+    if constexpr (sizeof(parsed) > sizeof(T)) {
+      if (parsed >
+          static_cast<decltype(parsed)>(std::numeric_limits<T>::max())) {
+        throw std::out_of_range("numeric value out of range");
+      }
+    }
+  }
+
+  return static_cast<T>(parsed);
+}
+
 template <>
 int
 StringTo(const std::string& arg)
 {
-  return std::stoi(arg);
+  return ParseNumber<int>(arg, [](const std::string& value, size_t* pos) {
+    return std::stoi(value, pos);
+  });
 }
 
-#ifdef TRITON_ENABLE_TRACING
 template <>
 uint32_t
 StringTo(const std::string& arg)
 {
-  return std::stoul(arg);
+  return ParseNumber<uint32_t>(arg, [](const std::string& value, size_t* pos) {
+    return std::stoul(value, pos);
+  });
 }
-#endif  // TRITON_ENABLE_TRACING
 
 template <>
 uint64_t
 StringTo(const std::string& arg)
 {
-  return std::stoull(arg);
+  return ParseNumber<uint64_t>(arg, [](const std::string& value, size_t* pos) {
+    return std::stoull(value, pos);
+  });
 }
 
 template <>
 int64_t
 StringTo(const std::string& arg)
 {
-  return std::stoll(arg);
+  return ParseNumber<int64_t>(arg, [](const std::string& value, size_t* pos) {
+    return std::stoll(value, pos);
+  });
 }
 
 template <>
 double
 StringTo(const std::string& arg)
 {
-  return std::stod(arg);
+  return ParseNumber<double>(arg, [](const std::string& value, size_t* pos) {
+    return std::stod(value, pos);
+  });
 }
 
 // There must be specialization for the types to be parsed into so that
@@ -1810,10 +1850,10 @@ TritonParser::Parse(int argc, char** argv)
           lparams.buffer_manager_thread_count_ = ParseOption<int>(optarg);
           break;
         case OPTION_MODEL_LOAD_THREAD_COUNT:
-          lparams.model_load_thread_count_ = ParseOption<int>(optarg);
+          lparams.model_load_thread_count_ = ParseOption<uint32_t>(optarg);
           break;
         case OPTION_MODEL_LOAD_RETRY_COUNT:
-          lparams.model_load_retry_count_ = ParseOption<int>(optarg);
+          lparams.model_load_retry_count_ = ParseOption<uint32_t>(optarg);
           break;
         case OPTION_BACKEND_CONFIG:
           lparams.backend_config_settings_.push_back(
