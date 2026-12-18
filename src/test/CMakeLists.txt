@@ -74,11 +74,7 @@ if(${TRITON_ENABLE_LOGGING})
   )
 endif() # TRITON_ENABLE_LOGGING
 
-if(${TRITON_ENABLE_HTTP})
-  target_compile_definitions(
-    command_line_parser_test
-    PRIVATE TRITON_ENABLE_HTTP=1
-  )
+if(${TRITON_ENABLE_HTTP} OR ${TRITON_ENABLE_METRICS})
   target_include_directories(
     command_line_parser_test
     PRIVATE
@@ -90,7 +86,31 @@ if(${TRITON_ENABLE_HTTP})
       libevhtp::evhtp
       re2::re2
   )
+endif() # TRITON_ENABLE_HTTP || TRITON_ENABLE_METRICS
+
+if(${TRITON_ENABLE_HTTP})
+  target_compile_definitions(
+    command_line_parser_test
+    PRIVATE TRITON_ENABLE_HTTP=1
+  )
 endif() # TRITON_ENABLE_HTTP
+
+if(${TRITON_ENABLE_METRICS})
+  target_compile_definitions(
+    command_line_parser_test
+    PRIVATE TRITON_ENABLE_METRICS=1
+  )
+endif() # TRITON_ENABLE_METRICS
+
+if(${TRITON_ENABLE_HTTP} AND ${TRITON_ENABLE_METRICS})
+  # command_line_parser.cc references OrcaMetricsConfig::Load in this
+  # configuration; http-endpoint-library provides that implementation.
+  target_link_libraries(
+    command_line_parser_test
+    PRIVATE
+      http-endpoint-library
+  )
+endif() # TRITON_ENABLE_HTTP && TRITON_ENABLE_METRICS
 
 install(
   TARGETS command_line_parser_test

@@ -218,6 +218,21 @@ TEST(CommandLineParserTest, RejectsTrailingGarbageInHTTPOptions)
 }
 #endif  // TRITON_ENABLE_HTTP
 
+#ifdef TRITON_ENABLE_METRICS
+TEST(CommandLineParserTest, AcceptsFloatingPointMetricsInterval)
+{
+  const auto params =
+      ParseOptions({"--metrics-interval-ms=2000.0", "--metrics-port=8002"});
+  EXPECT_FLOAT_EQ(params.metrics_interval_ms_, 2000.0f);
+  EXPECT_EQ(params.metrics_port_, 8002);
+
+  const auto fractional = ParseOptions({"--metrics-interval-ms=2500.5"});
+  EXPECT_FLOAT_EQ(fractional.metrics_interval_ms_, 2500.5f);
+
+  ExpectParseFailure("--metrics-interval-ms=2000.0abc", "Invalid option value");
+}
+#endif  // TRITON_ENABLE_METRICS
+
 TEST(ModelVersionTest, AcceptsPositiveAndEmptyVersions)
 {
   ExpectValidModelVersion("", -1);

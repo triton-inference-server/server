@@ -1653,7 +1653,7 @@ TritonParser::Parse(int argc, char** argv)
           lparams.metrics_port_ = ParseOption<int>(optarg);
           break;
         case OPTION_METRICS_INTERVAL_MS:
-          lparams.metrics_interval_ms_ = ParseOption<int>(optarg);
+          lparams.metrics_interval_ms_ = ParseOption<double>(optarg);
           break;
         case OPTION_METRICS_CONFIG:
           lparams.metrics_config_settings_.push_back(
