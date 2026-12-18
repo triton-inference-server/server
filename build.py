@@ -1163,7 +1163,6 @@ RUN apt-get update \\
             python3-pip \\
             rapidjson-dev \\
             scons \\
-            software-properties-common \\
             pkg-config \\
             unzip \\
             wget \\
@@ -1554,6 +1553,14 @@ RUN pip install --no-cache-dir --upgrade numpy virtualenv \\
       && mkdir -p /usr/local/lib/python3.14/dist-packages \\
       && echo ${VIRTUAL_ENV}/lib/python3.14/site-packages \\
             > /usr/local/lib/python3.14/dist-packages/venv-tritonserver.pth
+"""
+        elif "vllm" in backends:
+            df += """
+# Everything else the python backend needs (python3, headers, pip, wheel,
+# setuptools, numpy) already comes from the vLLM base image.
+RUN apt-get update \\
+      && apt-get install -y --no-install-recommends libarchive-dev \\
+      && rm -rf /var/lib/apt/lists/*
 """
         else:
             df += """
