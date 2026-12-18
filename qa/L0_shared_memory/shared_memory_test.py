@@ -581,6 +581,8 @@ class SharedMemoryTest(SystemSharedMemoryTestBase):
                 if os.readlink(os.path.join(fd_dir, fd)) == target:
                     count += 1
             except FileNotFoundError:
+                # The fd can disappear between listdir() and readlink() as the
+                # server opens/closes descriptors; ignore this transient race.
                 pass
         return count
 
