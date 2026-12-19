@@ -55,7 +55,8 @@ LD_LIBRARY_PATH=/opt/tritonserver/lib:$LD_LIBRARY_PATH
 rm -f $CLIENT_LOG*
 
 # PyTorch is required for the Python backend dlpack add sub models
-pip3 install torch -f https://download.pytorch.org/whl/cu130
+# torch 2.16 removed torch.jit.script/save, which these TorchScript models need.
+pip3 install "torch<2.16" -f https://download.pytorch.org/whl/cu130
 RET=0
 
 # Prepare float32 models with basic config
