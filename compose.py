@@ -179,9 +179,11 @@ def get_container_version_if_not_specified():
             version = vfile.readline().strip()
         import build
 
-        _, FLAGS.container_version = build.container_versions(
-            version, None, FLAGS.container_version
-        )
+        # build.container_versions() reads build.FLAGS, which is None when
+        # build.py is imported rather than run, so use its default map directly.
+        FLAGS.container_version = build.DEFAULT_TRITON_VERSION_MAP[
+            "upstream_container_version"
+        ]
         log("version {}".format(version))
     log("using container version {}".format(FLAGS.container_version))
 
