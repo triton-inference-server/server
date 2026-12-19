@@ -623,6 +623,45 @@ class SharedMemoryTest(SystemSharedMemoryTestBase):
                     f"server leaked file descriptors for '{shm_key}'",
                 )
 
+    def test_infer_after_backing_object_shrunk(self):
+        """Inference on a registered region whose backing object was shrunk
+        after registration must be rejected without crashing the server."""
+        for shm_name in ["input0_data", "output0_data"]:
+            with self.subTest(shm_name=shm_name):
+                self._configure_server()
+
+                error_msg = []
+                iu.shm_basic_infer(
+                    self,
+                    self.triton_client,
+                    *self._shm_handles,
+                    error_msg,
+                    protocol=self.protocol,
+                    use_system_shared_memory=True,
+                )
+                self.assertEqual(error_msg, [])
+
+                os.truncate(f"/dev/shm/{shm_name}", 0)
+
+                iu.shm_basic_infer(
+                    self,
+                    self.triton_client,
+                    *self._shm_handles,
+                    error_msg,
+                    protocol=self.protocol,
+                    use_system_shared_memory=True,
+                )
+                self.assertEqual(len(error_msg), 1)
+                self.assertIn(
+                    f"Shared memory region '{shm_name}' exceeds the current size "
+                    f"of its backing object '/{shm_name}'",
+                    error_msg[0],
+                )
+                self.assertTrue(self.triton_client.is_server_live())
+
+                self.triton_client.unregister_system_shared_memory()
+                self._cleanup_shm_handles()
+
     def test_python_client_leak(self):
         process = psutil.Process()
         initial_mem_usage = process.memory_info().rss / 1024**2

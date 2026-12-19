@@ -324,11 +324,9 @@ CheckCudaSharedMemoryRegionSize(
 
   // User-provided offset and byte_size should not go out-of-bounds.
   if (err != nullptr || byte_size > shm_region_size) {
-    if (err != nullptr) {
-      // Log detailed error message and send generic error to client
-      LOG_ERROR << TRITONSERVER_ErrorMessage(err);
-      TRITONSERVER_ErrorDelete(err);
-    }
+    // Log detailed error message and send generic error to client
+    LOG_TRITONSERVER_ERROR(
+        err, "failed to get size of CUDA shared memory region '" + name + "'");
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_INVALID_ARG,
         std::string(
@@ -379,19 +377,14 @@ SharedMemoryManager::RegisterSystemSharedMemory(
   TRITONSERVER_Error* err_check =
       CheckSharedMemoryRegionSize(name, shm_key, shm_fd, offset, byte_size);
   if (err_check != nullptr) {
-    TRITONSERVER_Error* err_close = CloseSharedMemoryRegion(shm_fd);
-    if (err_close != nullptr) {
-      LOG_ERROR << "shared memory region '" << name
-                << "': " << TRITONSERVER_ErrorMessage(err_close);
-      TRITONSERVER_ErrorDelete(err_close);
-    }
+    LOG_TRITONSERVER_ERROR(
+        CloseSharedMemoryRegion(shm_fd), "shared memory region '" + name + "'");
     return err_check;
   }
 
-  // Mmap and then close the shared memory descriptor
+  // The descriptor stays open on success and is closed on unregister.
   TRITONSERVER_Error* err_mmap =
       MapSharedMemory(shm_fd, offset, byte_size, &mapped_addr);
-  TRITONSERVER_Error* err_close = CloseSharedMemoryRegion(shm_fd);
   if (err_mmap != nullptr) {
     TRITONSERVER_Error* err = TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_INVALID_ARG,
@@ -400,21 +393,9 @@ SharedMemoryManager::RegisterSystemSharedMemory(
             "': " + TRITONSERVER_ErrorMessage(err_mmap))
             .c_str());
     TRITONSERVER_ErrorDelete(err_mmap);
-    if (err_close != nullptr) {
-      LOG_ERROR << "shared memory region '" << name
-                << "': " << TRITONSERVER_ErrorMessage(err_close);
-      TRITONSERVER_ErrorDelete(err_close);
-    }
+    LOG_TRITONSERVER_ERROR(
+        CloseSharedMemoryRegion(shm_fd), "shared memory region '" + name + "'");
     return err;
-  }
-
-  if (err_close != nullptr) {
-    return TRITONSERVER_ErrorNew(
-        TRITONSERVER_ERROR_INVALID_ARG,
-        std::string(
-            "failed to register shared memory region '" + name +
-            "': " + TRITONSERVER_ErrorMessage(err_close))
-            .c_str());
   }
 
   shared_memory_map_.insert(std::make_pair(
@@ -455,8 +436,8 @@ SharedMemoryManager::RegisterCUDASharedMemory(
 
   shared_memory_map_.insert(std::make_pair(
       name, std::make_shared<SharedMemoryManager::CUDASharedMemoryInfo>(
-                name, "", 0, byte_size, 0, mapped_addr, TRITONSERVER_MEMORY_GPU,
-                device_id, cuda_shm_handle)));
+                name, "", 0, byte_size, -1, mapped_addr,
+                TRITONSERVER_MEMORY_GPU, device_id, cuda_shm_handle)));
 
   return nullptr;  // success
 }
@@ -513,6 +494,23 @@ SharedMemoryManager::GetMemoryInfo(
             "Invalid offset + byte size for shared memory region: '" + name +
             "'")
             .c_str());
+  }
+
+  // The backing object can be shrunk after registration, and touching mapped
+  // pages past its end raises SIGBUS. Validate against its current size.
+  if (it->second->kind_ == TRITONSERVER_MEMORY_CPU) {
+    size_t shm_object_size = 0;
+    RETURN_IF_ERR(GetSharedMemoryRegionSize(
+        it->second->shm_key_, it->second->shm_fd_, &shm_object_size));
+    if ((it->second->offset_ + total_req_shm) > shm_object_size) {
+      return TRITONSERVER_ErrorNew(
+          TRITONSERVER_ERROR_INVALID_ARG,
+          std::string(
+              "Shared memory region '" + name +
+              "' exceeds the current size of its backing object '" +
+              it->second->shm_key_ + "'")
+              .c_str());
+    }
   }
 
   if (shm_info != nullptr) {
@@ -660,7 +658,9 @@ SharedMemoryManager::UnregisterAll(TRITONSERVER_MemoryType memory_type)
         TRITONSERVER_Error* err = UnregisterHelper(it->first, memory_type);
         if (err != nullptr) {
           unregister_fails.push_back(it->first);
-          LOG_VERBOSE(1) << TRITONSERVER_ErrorMessage(err);
+          LOG_TRITONSERVER_ERROR(
+              err,
+              "failed to unregister shared memory region '" + it->first + "'");
         }
       }
     }
@@ -673,7 +673,9 @@ SharedMemoryManager::UnregisterAll(TRITONSERVER_MemoryType memory_type)
         TRITONSERVER_Error* err = UnregisterHelper(it->first, memory_type);
         if (err != nullptr) {
           unregister_fails.push_back(it->first);
-          LOG_VERBOSE(1) << TRITONSERVER_ErrorMessage(err);
+          LOG_TRITONSERVER_ERROR(
+              err,
+              "failed to unregister shared memory region '" + it->first + "'");
         }
       }
     }
@@ -709,6 +711,9 @@ SharedMemoryManager::UnregisterHelper(
     if (it->second->kind_ == TRITONSERVER_MEMORY_CPU) {
       RETURN_IF_ERR(
           UnmapSharedMemory(it->second->mapped_addr_, it->second->byte_size_));
+      LOG_TRITONSERVER_ERROR(
+          CloseSharedMemoryRegion(it->second->shm_fd_),
+          "shared memory region '" + name + "'");
     } else {
 #ifdef TRITON_ENABLE_GPU
       cudaError_t err = cudaIpcCloseMemHandle(it->second->mapped_addr_);
