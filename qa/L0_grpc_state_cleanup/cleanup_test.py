@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-# Copyright 2023-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -26,21 +26,21 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-import sys
-
-sys.path.append("../common")
-
+import asyncio
 import os
 import queue
 import signal
+import sys
 import time
 import unittest
 from functools import partial
 
 import numpy as np
-import test_util as tu
 import tritonclient.grpc as grpcclient
 from tritonclient.utils import InferenceServerException
+
+sys.path.append("../common")
+import test_util as tu  # noqa: E402
 
 
 class UserData:
@@ -135,7 +135,7 @@ class CleanUpTest(tu.TestResultCollector):
             responses = []
             while len(responses) < len(futures):
                 data_item = user_data._response_queue.get()
-                if type(data_item) == InferenceServerException:
+                if type(data_item) is InferenceServerException:
                     raise data_item
                 else:
                     responses.append(data_item)
@@ -198,7 +198,7 @@ class CleanUpTest(tu.TestResultCollector):
                 if cancel_response_idx == recv_count:
                     triton_client.stop_stream(cancel_requests=True)
                 data_item = user_data._response_queue.get()
-                if type(data_item) == InferenceServerException:
+                if type(data_item) is InferenceServerException:
                     raise data_item
                 else:
                     response = data_item.get_response()
@@ -274,7 +274,7 @@ class CleanUpTest(tu.TestResultCollector):
                 if cancel_response_idx == recv_count:
                     triton_client.stop_stream(cancel_requests=True)
                 data_item = user_data._response_queue.get()
-                if type(data_item) == InferenceServerException:
+                if type(data_item) is InferenceServerException:
                     raise data_item
                 else:
                     this_id = data_item.get_response().id
@@ -418,9 +418,7 @@ class CleanUpTest(tu.TestResultCollector):
                         self.assertEqual(this_idx[0], j)
                         expected_data += 1
 
-    ###
-    ### Non-Streaming Tests
-    ###
+    # Non-Streaming Tests
     def test_simple_infer(self):
         # This test case sends 10 asynchronous requests and validates
         # the response.
@@ -455,12 +453,10 @@ class CleanUpTest(tu.TestResultCollector):
         # This test case is used to check whether all the state objects are
         # released when the server is interrupted to shutdown in the beginning
         # of inference run with final parameters being returned.
-        with self.assertRaises(InferenceServerException) as cm:
+        with self.assertRaises(InferenceServerException):
             self._simple_infer(request_count=20, kill_server=5)
 
-    ###
-    ### Streaming Tests
-    ###
+    # Streaming Tests
     def test_streaming_infer(self):
         # Sanity test to check whether all the state objects
         # are correctly released. Sends 10 requests in a single
@@ -503,7 +499,7 @@ class CleanUpTest(tu.TestResultCollector):
         # This test case is used to check whether all the state objects are
         # released when the server is interrupted to shutdown in middle of
         # inference run.
-        with self.assertRaises(InferenceServerException) as cm:
+        with self.assertRaises(InferenceServerException):
             self._streaming_infer(
                 request_count=10,
                 request_delay=1,
@@ -511,9 +507,7 @@ class CleanUpTest(tu.TestResultCollector):
                 should_error=True,
             )
 
-    ###
-    ### Decoupled Streaming Tests
-    ###
+    # Decoupled Streaming Tests
     def test_decoupled_infer(self):
         # Sanity test to check whether all the state objects
         # are correctly released. Sends 10 requests in a single
@@ -530,6 +524,37 @@ class CleanUpTest(tu.TestResultCollector):
                 request_count=10, repeat_count=10, cancel_response_idx=5
             )
         self.assertIn("Locally cancelled by application!", str(cm.exception))
+
+    def test_cancel_during_decoupled_write(self):
+        import tritonclient.grpc.aio as grpcclientaio
+
+        async def requests():
+            self._prepare_inputs_and_outputs("decoupled_streaming")
+            for tensor, value in zip(self.inputs_, (42, 100, 0)):
+                dtype = np.int32 if tensor.name() == "IN" else np.uint32
+                tensor.set_data_from_numpy(np.array([value], dtype=dtype))
+            yield {"model_name": self.decoupled_model_name_, "inputs": self.inputs_}
+
+        async def cancel_during_write():
+            async with grpcclientaio.InferenceServerClient("localhost:8001") as client:
+                # Exhaust the request iterator so the server finishes its pending
+                # read before the cancellation notification arrives.
+                responses = client.stream_infer(requests(), stream_timeout=10)
+                with open(os.environ["SERVER_LOG"]) as log:
+                    while "Delaying the write of the response" not in log.read():
+                        await asyncio.sleep(0.01)
+                self.assertTrue(responses.cancel())
+
+        asyncio.run(asyncio.wait_for(cancel_during_write(), timeout=5))
+
+        # A stuck completion queue thread would block this independent stream.
+        self._decoupled_infer(
+            request_count=1,
+            delay_time=0,
+            wait_time=0,
+            stream_timeout=5,
+            infer_helper_map=[True, False],
+        )
 
     def test_decoupled_timeout(self):
         # This test case is used to check whether all the states are
@@ -561,7 +586,7 @@ class CleanUpTest(tu.TestResultCollector):
         # This test case is used to check whether all the state objects are
         # released when the server is interrupted to shutdown in middle of
         # inference run.
-        with self.assertRaises(InferenceServerException) as cm:
+        with self.assertRaises(InferenceServerException):
             self._decoupled_infer(
                 request_count=10,
                 repeat_count=10,
@@ -575,7 +600,7 @@ class CleanUpTest(tu.TestResultCollector):
         # This test case is used to check whether all the state objects are
         # released when the server is interrupted to shutdown in middle of
         # inference run with final parameters being returned.
-        with self.assertRaises(InferenceServerException) as cm:
+        with self.assertRaises(InferenceServerException):
             self._decoupled_infer(
                 request_count=10,
                 repeat_count=10,
@@ -650,7 +675,7 @@ class CleanUpTest(tu.TestResultCollector):
         while not user_data._response_queue.empty():
             actual_response_count += 1
             data_item = user_data._response_queue.get()
-            if type(data_item) == InferenceServerException:
+            if type(data_item) is InferenceServerException:
                 raise data_item
             else:
                 response_idx = data_item.as_numpy("IDX")[0]
