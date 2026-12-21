@@ -94,6 +94,7 @@ SH_COLOR_RESET = "\\033[0m"
 SH_COLOR_WARNING = "\\033[33m"
 
 # Defaults, matching the shell driver's `${VAR:=default}` values.
+DEFAULT_TRTMC_TAG = "rel-0.1.1"
 DEFAULT_ONNX_VERSION = "1.22.0"
 DEFAULT_ONNX_OPSET = "26"
 DEFAULT_OPENVINO_VERSION = "2024.5.0"
@@ -151,6 +152,7 @@ REPOSITORY_DIRS = (
     "qa_ragged_model_repository",
     "qa_trt_format_model_repository",
     "qa_trt_data_dependent_model_repository",
+    "qa_trt_model_connect_model_repository",
     "qa_sequence_implicit_model_repository",
     "qa_variable_sequence_implicit_model_repository",
     "qa_sequence_initial_state_implicit_model_repository",
@@ -562,6 +564,38 @@ def build_stages(ctx):
             "chmod -R 777 " + custom_ops_root,
             "custom ops, plus the built custom_modulo.so",
         ),
+        # The TensorRT stage builds the Model Connect bundles from this
+        # conversion.
+        Generate(
+            "gen_qa_trt_model_connect_models.py",
+            [
+                "--convert",
+                "--work-dir={}/trt_model_connect".format(ctx.build_dir),
+                "--sdk-tag={}".format(
+                    version_from_build("trt_model_connect_repo_tag", DEFAULT_TRTMC_TAG)
+                ),
+            ],
+            "qa_trt_model_connect_model_repository",
+            chmod=False,
+        ),
+        # The text models need PyTorch, Transformers and TensorRT together,
+        # which only this stage's image provides. The SDK pins this Transformers
+        # version.
+        Shell(
+            "pip3 install transformers==5.2.0",
+            "Transformers for the Model Connect text models",
+        ),
+        Generate(
+            "gen_qa_trt_model_connect_models.py",
+            [
+                "--text",
+                "--work-dir={}/trt_model_connect".format(ctx.build_dir),
+                "--sdk-tag={}".format(
+                    version_from_build("trt_model_connect_repo_tag", DEFAULT_TRTMC_TAG)
+                ),
+            ],
+            "qa_trt_model_connect_model_repository",
+        ),
     ]
 
     pytorch = Stage(
@@ -724,6 +758,14 @@ def build_stages(ctx):
                 ' model generation. L0_trt_plugin coverage will be missing for this TRT version."\n'
                 "fi",
                 "clone NVIDIA/TensorRT, build the Hardmax plugin, generate",
+            ),
+            Generate(
+                "gen_qa_trt_model_connect_models.py",
+                [
+                    "--build",
+                    "--work-dir={}/trt_model_connect".format(ctx.build_dir),
+                ],
+                "qa_trt_model_connect_model_repository",
             ),
         ],
     )

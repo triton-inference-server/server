@@ -74,6 +74,7 @@ log_message.status "define: default values"
 TRITON_CONTAINER_VERSION=${TRITON_CONTAINER_VERSION:=26.09dev}
 NVIDIA_UPSTREAM_VERSION=${NVIDIA_UPSTREAM_VERSION:=26.11}
 TRITON_SEMVER=${TRITON_SEMVER:=2.73.0dev}
+TRT_MODEL_CONNECT_REPO_TAG=${TRT_MODEL_CONNECT_REPO_TAG:=rel-0.1.1}
 ONNX_VERSION=1.22.0 # https://github.com/microsoft/onnxruntime/blob/v1.28.0/tools/ci_build/github/linux/python/requirements.txt#L15
 # Max opset ONNX Runtime accepts: the last *released* opset of the onnx that ORT
 # was built against, i.e. one below that release's current opset. v1.28.0 pins
@@ -129,6 +130,7 @@ function define_model_output_directories() {
     TRITON_MDLS_QA_RAGGED_MODEL=$TRITON_MDLS_BLD_DIR/$TRITON_CONTAINER_VERSION/qa_ragged_model_repository
     TRITON_MDLS_QA_TRT_FORMAT_MODEL=$TRITON_MDLS_BLD_DIR/$TRITON_CONTAINER_VERSION/qa_trt_format_model_repository
     TRITON_MDLS_QA_TRT_DATA_DEPENDENT_MODEL=$TRITON_MDLS_BLD_DIR/$TRITON_CONTAINER_VERSION/qa_trt_data_dependent_model_repository
+    TRITON_MDLS_QA_TRT_MODEL_CONNECT_MODEL=$TRITON_MDLS_BLD_DIR/$TRITON_CONTAINER_VERSION/qa_trt_model_connect_model_repository
     TRITON_MDLS_QA_SEQUENCE_IMPLICIT_MODEL=$TRITON_MDLS_BLD_DIR/$TRITON_CONTAINER_VERSION/qa_sequence_implicit_model_repository
     TRITON_MDLS_QA_VARIABLE_SEQUENCE_IMPLICIT_MODEL=$TRITON_MDLS_BLD_DIR/$TRITON_CONTAINER_VERSION/qa_variable_sequence_implicit_model_repository
     TRITON_MDLS_QA_SEQUENCE_INITIAL_STATE_IMPLICIT_MODEL=$TRITON_MDLS_BLD_DIR/$TRITON_CONTAINER_VERSION/qa_sequence_initial_state_implicit_model_repository
@@ -320,6 +322,13 @@ python3 $TRITON_MDLS_SRC_DIR/gen_qa_custom_ops_models.py --libtorch --models_dir
 mkdir -p $TRITON_MDLS_QA_CUSTOM_OPS/libtorch_modulo/
 cp \${TORCH_EXTENSIONS_DIR}/custom_modulo/custom_modulo.so $TRITON_MDLS_QA_CUSTOM_OPS/libtorch_modulo/.
 chmod -R 777 $TRITON_MDLS_QA_CUSTOM_OPS
+# The TensorRT script builds the Model Connect bundles from this conversion.
+python3 $TRITON_MDLS_SRC_DIR/gen_qa_trt_model_connect_models.py --convert --work-dir=$TRITON_MDLS_BLD_DIR/trt_model_connect --sdk-tag=$TRT_MODEL_CONNECT_REPO_TAG --models_dir=$TRITON_MDLS_QA_TRT_MODEL_CONNECT_MODEL
+# The text models need PyTorch, Transformers and TensorRT together, which only
+# this stage's image provides. The SDK pins this Transformers version.
+pip3 install transformers==5.2.0
+python3 $TRITON_MDLS_SRC_DIR/gen_qa_trt_model_connect_models.py --text --work-dir=$TRITON_MDLS_BLD_DIR/trt_model_connect --sdk-tag=$TRT_MODEL_CONNECT_REPO_TAG --models_dir=$TRITON_MDLS_QA_TRT_MODEL_CONNECT_MODEL
+chmod -R 777 $TRITON_MDLS_QA_TRT_MODEL_CONNECT_MODEL
 exit 0
 EOF
 
@@ -399,6 +408,8 @@ if git clone --depth 1 -b release/\${TRT_BRANCH} \
 else
   echo "[WARNING] TensorRT release/\${TRT_BRANCH} not available on github.com/NVIDIA/TensorRT; skipping CustomHardmax plugin model generation. L0_trt_plugin coverage will be missing for this TRT version."
 fi
+python3 $TRITON_MDLS_SRC_DIR/gen_qa_trt_model_connect_models.py --build --work-dir=$TRITON_MDLS_BLD_DIR/trt_model_connect --models_dir=$TRITON_MDLS_QA_TRT_MODEL_CONNECT_MODEL
+chmod -R 777 $TRITON_MDLS_QA_TRT_MODEL_CONNECT_MODEL
 exit 0
 EOF
 
