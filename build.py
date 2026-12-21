@@ -83,7 +83,7 @@ DEFAULT_TRITON_VERSION_MAP = {
     "ort_openvino_version": "2026.4.1",
     "standalone_openvino_version": "2026.4.1",
     "dcgm_version": "4.7.1-2",
-    "trt_model_connect_repo_tag": "rel-0.1.0",
+    "trt_model_connect_repo_tag": "rel-0.1.1",
 }
 
 CORE_BACKENDS = ["ensemble"]
