@@ -31,7 +31,8 @@
 Ranking: the official DLRMv3 checkpoint, built into hstu bundles. Conversion
 needs PyTorch and the bundle build needs TensorRT, so --convert runs in the
 PyTorch stage and --build in the TensorRT stage. Both stages see the same
---work-dir.
+--work-dir; without a prior --convert, --build skips the ranking models with a
+warning.
 
 Text: one SDK-qualified checkpoint for each backend text path. Their builds need
 PyTorch, Transformers and TensorRT together, so --text runs in the PyTorch
@@ -217,6 +218,18 @@ instance_group [ {{ kind: KIND_GPU count: 1 }} ]
 
 
 def build(work_dir, models_dir):
+    work_dir = Path(work_dir)
+    converted = [work_dir / "sdk"] + [work_dir / p / "config.json" for p in PROFILES]
+    missing = [str(path) for path in converted if not path.exists()]
+    if missing:
+        print(
+            f"[WARNING] {', '.join(missing)} not found. --convert, which the "
+            "PyTorch stage runs, writes them; skipping the Model Connect ranking "
+            "models. L0_trt_model_connect coverage will be missing.",
+            flush=True,
+        )
+        return
+
     import_model_connect_modules(work_dir)
     from families.hstu.config import Config
 
