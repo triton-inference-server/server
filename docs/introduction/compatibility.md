@@ -71,6 +71,7 @@
 
 | Triton release version	 | NGC Tag	 | Python version	 | vLLM version | CUDA version | CUDA Driver version | Size |
 | --- | --- | --- | --- | --- | --- | --- |
+| 26.12 | nvcr.io/nvidia/tritonserver:26.12-vllm-python-py3 | Python 3.14  | 0.35.0+ee14590f | 13.5.1.010 | 620.70.10 | 10.86 GB |
 | 26.11 | nvcr.io/nvidia/tritonserver:26.11-vllm-python-py3 | Python 3.12.3  | 0.33.0+908da4f6.nv26.11 | 13.5.0.025 | 620.70.08 | 11.22 GB |
 | 26.10 | nvcr.io/nvidia/tritonserver:26.10-vllm-python-py3 | Python 3.12.3  | 0.31.0+8977dc6f.nv26.10.72757140 | 13.4.3.001 | 615.71.09 | 10.68 GB |
 | 26.09 | nvcr.io/nvidia/tritonserver:26.09-vllm-python-py3 | Python 3.12.3  | 0.29.0+3b480f30.nv26.9.68265578 | 13.4.1.012 | 615.71.09 | 10.57 GB |
@@ -108,6 +109,7 @@
 
 | Triton release version	 | ONNX Runtime	 |
 | --- | --- |
+| 26.12 | 1.31.1 |
 | 26.11 | 1.31.1 |
 | 26.10 | 1.30.0 |
 | 26.09 | 1.30.0 |
