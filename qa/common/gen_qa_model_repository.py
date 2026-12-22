@@ -116,7 +116,7 @@ ARCHIVE_DIR_NAME = "archives"
 # created a second place for the two spellings to disagree.
 MODEL_TREE_DIRNAME = "models"
 DEFAULT_UPSTREAM_VERSION = "26.12"
-DEFAULT_SEMVER = "2.76.0"
+DEFAULT_SEMVER = "2.73.0dev"
 
 # server/build.py, three levels up from qa/common. Its
 # DEFAULT_TRITON_VERSION_MAP is the one place all three versions are declared
