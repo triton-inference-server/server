@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2023-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -86,11 +86,16 @@ for i in test_simple_infer \
             test_streaming_cancellation \
             test_decoupled_infer \
             test_decoupled_cancellation \
+            test_cancel_during_decoupled_write \
             test_decoupled_timeout \
             test_non_decoupled_streaming_multi_response; do
   SERVER_LOG="./inference_server.$i.log"
   SERVER_ARGS="--model-repository=`pwd`/models --log-verbose=2"
-  run_server
+  if [ "$i" == "test_cancel_during_decoupled_write" ]; then
+    TRITONSERVER_DELAY_GRPC_RESPONSE=500 run_server
+  else
+    run_server
+  fi
   if [ "$SERVER_PID" == "0" ]; then
     echo -e "\n***\n*** Failed to start $SERVER\n***"
     cat $SERVER_LOG
@@ -100,10 +105,16 @@ for i in test_simple_infer \
   echo "Test: $i" >>$CLIENT_LOG
 
   set +e
-  python $CLEANUP_TEST CleanUpTest.$i >>$CLIENT_LOG 2>&1
+  SERVER_LOG=$SERVER_LOG python $CLEANUP_TEST CleanUpTest.$i >>$CLIENT_LOG 2>&1
   if [ $? -ne 0 ]; then
     echo -e "\n***\n*** Test $i Failed\n***" >>$CLIENT_LOG
     echo -e "\n***\n*** Test $i Failed\n***"
+    if [ "$i" == "test_cancel_during_decoupled_write" ]; then
+      # A deadlocked completion queue cannot shut down gracefully.
+      kill -KILL "$SERVER_PID"
+      wait "$SERVER_PID"
+      exit 1
+    fi
     RET=1
   fi
 

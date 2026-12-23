@@ -1192,6 +1192,7 @@ class InferHandlerState {
     status_ = ::grpc::Status{};
     cb_count_ = 0;
     is_decoupled_ = false;
+    decoupled_write_pending_ = false;
     complete_ = false;
     parameters_ = {};
     request_.Clear();
@@ -1255,6 +1256,9 @@ class InferHandlerState {
 #endif  // TRITON_ENABLE_TRACING
 
   bool is_decoupled_ = false;
+  // Protected by Context::mu_. Cancellation can overwrite step_ while a
+  // decoupled Write still owns a completion queue tag for this state.
+  bool decoupled_write_pending_ = false;
   StateParameters parameters_;
 
   ::grpc::Status status_;

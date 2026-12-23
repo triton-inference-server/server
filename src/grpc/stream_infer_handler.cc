@@ -149,19 +149,15 @@ bool
 ModelStreamInferHandler::Process(
     InferHandler::State* state, bool rpc_ok, bool is_notification)
 {
-  if (is_notification) {
-    state->context_->SetReceivedNotification(true);
-  }
-  // Because gRPC doesn't allow concurrent writes on the
-  // the stream we only have a single handler thread that
-  // reads from the completion queue. Hence, cancellation
-  // notification will be received on the same handler
-  // thread.
-  // This means that we only need to take care of
-  // synchronizing this thread and the ResponseComplete
-  // threads.
-  if (state->context_->ReceivedNotification()) {
-    std::lock_guard<std::recursive_mutex> lock(state->step_mtx_);
+  // Only the completion queue thread sets the notification flag. Publish
+  // it under the context lock used by IsCancelled() in response callbacks.
+  if (is_notification || state->context_->ReceivedNotification()) {
+    // Match the write path: always lock the stream before a request state.
+    std::lock_guard<std::recursive_mutex> context_lock(state->context_->mu_);
+    if (is_notification) {
+      state->context_->SetReceivedNotification(true);
+    }
+    std::lock_guard<std::recursive_mutex> state_lock(state->step_mtx_);
     if (state->IsGrpcContextCancelled()) {
       if (is_notification) {
         // This is the cancellation notification
@@ -172,6 +168,12 @@ ModelStreamInferHandler::Process(
                        << state->unique_id_ << " step " << state->step_;
       }
 
+      if (!is_notification && state->decoupled_write_pending_) {
+        // The write tag and the backend's FINAL can arrive in either order.
+        // Only the last of the two may release the cancelled state.
+        state->decoupled_write_pending_ = false;
+        return !state->complete_;
+      }
       bool resume = state->context_->HandleCancellation(state, rpc_ok, Name());
       return resume;
     } else {
@@ -555,6 +557,7 @@ ModelStreamInferHandler::Process(
         std::lock_guard<std::recursive_mutex> lk2(state->context_->mu_);
         {
           std::lock_guard<std::recursive_mutex> lk3(state->step_mtx_);
+          state->decoupled_write_pending_ = false;
           if (!state->context_->ready_to_write_states_.empty()) {
             writing_state = state->context_->ready_to_write_states_.front();
             state->context_->ready_to_write_states_.pop();
@@ -616,6 +619,7 @@ ModelStreamInferHandler::StateWriteResponse(InferHandler::State* state)
     state->step_ = Steps::WRITTEN;
     // gRPC doesn't allow to issue another write till the notification from
     // previous write has been delivered.
+    state->decoupled_write_pending_ = true;
     state->context_->DecoupledWriteResponse(state);
     if (state->response_queue_->HasReadyResponse()) {
       state->context_->ready_to_write_states_.push(state);
@@ -708,28 +712,26 @@ ModelStreamInferHandler::StreamInferResponseComplete(
     state->context_->EraseInflightState(state);
   }
 
+  // A pending write already has a completion queue tag for this state.
+  // Posting an alarm as well could recycle the state before both tags drain.
+  const auto finish_cancelled = [&]() {
+    if (is_complete) {
+      std::lock_guard<std::recursive_mutex> context_lock(state->context_->mu_);
+      std::lock_guard<std::recursive_mutex> state_lock(state->step_mtx_);
+      state->complete_ = true;
+      state->step_ = Steps::CANCELLED;
+      if (!state->decoupled_write_pending_) {
+        state->context_->PutTaskBackToQueue(state);
+      }
+      delete response_release_payload;
+    }
+  };
+
   if (state->IsGrpcContextCancelled()) {
-    std::lock_guard<std::recursive_mutex> lock(state->step_mtx_);
-    // Clean-up the received response object.
     LOG_TRITONSERVER_ERROR(
         TRITONSERVER_InferenceResponseDelete(iresponse),
         "deleting GRPC inference response");
-
-    LOG_VERBOSE(1) << "ModelStreamInferHandler::StreamInferResponseComplete, "
-                   << state->unique_id_
-                   << ", skipping response generation as grpc transaction was "
-                      "cancelled... ";
-
-    // If this was the final callback for the state
-    // then cycle through the completion queue so
-    // that state object can be released.
-    if (is_complete) {
-      state->step_ = Steps::CANCELLED;
-      state->context_->PutTaskBackToQueue(state);
-      delete response_release_payload;
-    }
-
-    state->complete_ = is_complete;
+    finish_cancelled();
     return;
   }
 
@@ -845,34 +847,18 @@ ModelStreamInferHandler::StreamInferResponseComplete(
     }
   }
 
+  // Keep the final cancellation check and write scheduling atomic with
+  // respect to the notification thread.
+  std::lock_guard<std::recursive_mutex> context_lock(state->context_->mu_);
   if (state->IsGrpcContextCancelled()) {
-    // Need to hold lock because the handler thread processing context
-    // cancellation might have cancelled or marked the state for cancellation.
-    std::lock_guard<std::recursive_mutex> lock(state->step_mtx_);
-
-    LOG_VERBOSE(1)
-        << "ModelStreamInferHandler::StreamInferResponseComplete, "
-        << state->unique_id_
-        << ", skipping writing response because of transaction was cancelled";
-
-    // If this was the final callback for the state
-    // then cycle through the completion queue so
-    // that state object can be released.
-    if (is_complete) {
-      state->step_ = Steps::CANCELLED;
-      state->context_->PutTaskBackToQueue(state);
-      delete response_release_payload;
-    }
-
-    state->complete_ = is_complete;
+    finish_cancelled();
     return;
   }
 
   if (state->is_decoupled_) {
     InferHandler::State* writing_state = nullptr;
-    std::lock_guard<std::recursive_mutex> lk1(state->context_->mu_);
     {
-      std::lock_guard<std::recursive_mutex> lk2(state->step_mtx_);
+      std::lock_guard<std::recursive_mutex> state_lock(state->step_mtx_);
       bool has_prev_ready_response = state->response_queue_->HasReadyResponse();
       if (response) {
         state->response_queue_->MarkNextResponseComplete();
@@ -899,7 +885,7 @@ ModelStreamInferHandler::StreamInferResponseComplete(
       StateWriteResponse(writing_state);
     }
   } else {  // non-decoupled
-    std::lock_guard<std::recursive_mutex> lock(state->step_mtx_);
+    std::lock_guard<std::recursive_mutex> state_lock(state->step_mtx_);
     state->step_ = Steps::WRITEREADY;
     if (is_complete) {
       state->context_->WriteResponseIfReady(state);
