@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2021-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2021-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -40,6 +40,12 @@ mkdir -p models/simple_identity_fp32/1/
 cp ../../python_models/identity_fp32/model.py ./models/identity_fp32/1/model.py
 cp ../../python_models/identity_fp32/config.pbtxt ./models/identity_fp32/config.pbtxt
 cp ../../python_models/simple_identity_fp32/config.pbtxt ./models/simple_identity_fp32/config.pbtxt
+
+# The model.py file is intentionally not created for this model.
+mkdir -p models/missing_model_file/1/
+cp ../../python_models/identity_fp32/config.pbtxt ./models/missing_model_file/config.pbtxt
+(cd models/missing_model_file && \
+          sed -i "s/^name:.*/name: \"missing_model_file\"/" config.pbtxt)
 
 run_server
 if [ "$SERVER_PID" == "0" ]; then
