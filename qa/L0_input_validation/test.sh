@@ -77,7 +77,8 @@ kill $SERVER_PID
 wait $SERVER_PID
 
 # input_shape_validation_test
-pip install torch
+# torch 2.16 removed torch.jit.script/save, which these TorchScript models need.
+pip install "torch<2.16"
 pip install pytest-asyncio
 
 mkdir -p models/pt_identity/1

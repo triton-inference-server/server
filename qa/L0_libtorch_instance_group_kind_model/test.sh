@@ -39,7 +39,8 @@ if [ ! -z "$TEST_REPO_ARCH" ]; then
 fi
 
 pip3 uninstall -y torch
-pip3 install torch -f https://download.pytorch.org/whl/cu130
+# torch 2.16 removed torch.jit.script/save, which these TorchScript models need.
+pip3 install "torch<2.16" -f https://download.pytorch.org/whl/cu130
 
 DATADIR=/data/inferenceserver/${REPO_VERSION}/qa_model_repository
 SERVER=/opt/tritonserver/bin/tritonserver
