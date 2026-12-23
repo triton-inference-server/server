@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-# Copyright (c) 2021, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2021-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -29,20 +29,20 @@ import sys
 
 sys.path.append("../common")
 
-import json
-import traceback
-import unittest
+import json  # noqa: E402
+import traceback  # noqa: E402
+import unittest  # noqa: E402
 
-import numpy as np
-import requests
-import test_util as tu
-import tritonclient.grpc as tritongrpcclient
-import tritonclient.http as tritonhttpclient
-from tritonclient.utils import InferenceServerException
+import numpy as np  # noqa: E402
+import requests  # noqa: E402
+import test_util as tu  # noqa: E402
+import tritonclient.grpc as tritongrpcclient  # noqa: E402
+import tritonclient.http as tritonhttpclient  # noqa: E402
+from tritonclient.utils import InferenceServerException  # noqa: E402
 
 
 class NanInfTest(tu.TestResultCollector):
-    expected_output = np.array([np.nan, np.inf, np.NINF, 1, 2, 3], dtype=np.float32)
+    expected_output = np.array([np.nan, np.inf, -np.inf, 1, 2, 3], dtype=np.float32)
     model_name = "nan_inf_output"
 
     def test_http_raw(self):
@@ -60,7 +60,7 @@ class NanInfTest(tu.TestResultCollector):
 
         try:
             print(response.json())
-        except:
+        except Exception:
             self.assertTrue(
                 False, "Response was not valid JSON:\n{}".format(response.text)
             )
@@ -93,7 +93,7 @@ class NanInfTest(tu.TestResultCollector):
             )
         except InferenceServerException as ex:
             self.assertTrue(False, ex.message())
-        except:
+        except Exception:
             self.assertTrue(False, traceback.format_exc())
 
 

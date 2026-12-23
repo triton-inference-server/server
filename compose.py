@@ -85,12 +85,13 @@ FROM {} AS min_container
     df += """
 FROM {}
 
-ENV PIP_BREAK_SYSTEM_PACKAGES=1
 """.format(
         images["min"]
     )
 
     import build
+
+    df += build.pip_break_system_packages_env(backends)
 
     df += build.dockerfile_prepare_container_linux(
         argmap, backends, FLAGS.enable_gpu, platform.machine().lower()
@@ -284,7 +285,7 @@ def create_argmap(images, skip_pull):
     dcgm_ver = re.search("DCGM_VERSION=([\\S]{4,}) ", vars)
     dcgm_version = ""
     if dcgm_ver is None:
-        dcgm_version = "4.7.1-2"
+        dcgm_version = "4.8.0-1"
         log(
             "WARNING: DCGM version not found from image, installing the earlierst version {}".format(
                 dcgm_version
@@ -500,7 +501,7 @@ if __name__ == "__main__":
                 "full": "nvcr.io/nvidia/tritonserver:{}-py3".format(
                     FLAGS.container_version
                 ),
-                "min": "nvcr.io/nvidia/cuda-dl-base:{}-inference-runtime-ubuntu24.04".format(
+                "min": "nvcr.io/nvidia/cuda-dl-base:{}-inference-runtime-ubuntu26.04".format(
                     FLAGS.cuda_dl_base_version
                 ),
             }
@@ -509,7 +510,7 @@ if __name__ == "__main__":
                 "full": "nvcr.io/nvidia/tritonserver:{}-cpu-only-py3".format(
                     FLAGS.container_version
                 ),
-                "min": "ubuntu:22.04",
+                "min": "ubuntu:26.04",
             }
     fail_if(len(images) < 2, "Need to specify both 'full' and 'min' images if at all")
 

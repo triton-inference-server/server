@@ -76,12 +76,12 @@ import requests
 DEFAULT_TRITON_VERSION_MAP = {
     "release_version": "2.77.0dev",
     "triton_container_version": "27.01dev",
-    "upstream_container_version": "26.11",
-    "cuda_dl_base_version": "26.11-cuda13.5",
+    "upstream_container_version": "26.12",
+    "cuda_dl_base_version": "26.12-cuda13.5",
     "ort_version": "1.31.1",
-    "ort_openvino_version": "2026.4.1",
-    "standalone_openvino_version": "2026.4.1",
-    "dcgm_version": "4.7.1-2",
+    "ort_openvino_version": "2026.5.0",
+    "standalone_openvino_version": "2026.5.0",
+    "dcgm_version": "4.8.0-1",
 }
 
 CORE_BACKENDS = ["ensemble"]
@@ -184,6 +184,21 @@ def target_platform():
         return platform_string
 
 
+def uses_python_venv(backends):
+    # Ubuntu images install Python packages into /opt/venv-tritonserver.
+    # vLLM and TRT-LLM images keep the Debian pip from their base image.
+    return (
+        target_platform() != "rhel"
+        and "tensorrtllm" not in backends
+        and "vllm" not in backends
+    )
+
+
+def pip_break_system_packages_env(backends):
+    # Only needed when pip installs into the Debian-managed system Python.
+    return "" if uses_python_venv(backends) else "ENV PIP_BREAK_SYSTEM_PACKAGES=1\n"
+
+
 def target_machine():
     # When called by compose.py, FLAGS will be None
     if FLAGS and FLAGS.target_machine is not None:
@@ -198,7 +213,7 @@ def default_build_container_image():
     container and need the CUDA toolchain even when Triton itself is being
     built CPU-only.
     """
-    return "nvcr.io/nvidia/cuda-dl-base:{}-devel-ubuntu24.04".format(
+    return "nvcr.io/nvidia/cuda-dl-base:{}-devel-ubuntu26.04".format(
         FLAGS.cuda_dl_base_version
     )
 
@@ -821,8 +836,10 @@ RUN dnf config-manager --add-repo https://developer.download.nvidia.com/compute/
 """
     else:
         install = r"""
-RUN curl -o /tmp/cuda-keyring.deb \
-          https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/@ARCH@/cuda-keyring_1.1-1_all.deb \
+RUN . /etc/os-release \
+      && REPO="ubuntu${VERSION_ID%%.*}${VERSION_ID#*.}" \
+      && curl -o /tmp/cuda-keyring.deb \
+          https://developer.download.nvidia.com/compute/cuda/repos/${REPO}/@ARCH@/cuda-keyring_1.1-1_all.deb \
       && apt install /tmp/cuda-keyring.deb \
       && rm /tmp/cuda-keyring.deb \
       && apt update -qq \
@@ -1047,7 +1064,7 @@ RUN pip3 install --upgrade pip \\
       && pip3 install --upgrade \\
           auditwheel \\
           build \\
-          cmake==4.0.3 \\
+          cmake==4.4.5 \\
           docker \\
           patchelf==0.17.2 \\
           scons \\
@@ -1144,11 +1161,8 @@ RUN apt-get update \\
             libgoogle-perftools-dev \\
             python3-dev \\
             python3-pip \\
-            python3-wheel \\
-            python3-setuptools \\
             rapidjson-dev \\
             scons \\
-            software-properties-common \\
             pkg-config \\
             unzip \\
             wget \\
@@ -1159,13 +1173,17 @@ RUN apt-get update \\
             wget \\
       && rm -rf /var/lib/apt/lists/*
 
-RUN pip3 install --upgrade \\
+# Ubuntu 26.04 apt-installs python3-packaging, which pip cannot uninstall
+# when a dependency needs a newer version. Install a pip-managed copy first
+# so the upgrade below never touches the Debian one.
+RUN pip3 install --ignore-installed packaging \\
+      && pip3 install --upgrade \\
           auditwheel \\
           build \\
           docker \\
           virtualenv \\
           patchelf==0.17.2 \\
-          cmake==4.0.3 \\
+          cmake==4.4.5 \\
           pybind11[global]
 """
 
@@ -1287,8 +1305,8 @@ FROM {} AS min_container
 ############################################################################
 FROM ${BASE_IMAGE}
 
-ENV PIP_BREAK_SYSTEM_PACKAGES=1
 """
+    df += pip_break_system_packages_env(backends)
 
     df += dockerfile_prepare_container_linux(
         argmap, backends, FLAGS.enable_gpu, target_machine()
@@ -1406,6 +1424,8 @@ RUN userdel tensorrt-server > /dev/null 2>&1 || true \\
         gpu_enabled=gpu_enabled
     )
 
+    use_venv = uses_python_venv(backends)
+
     if target_platform() == "rhel":
         df += """
 # Common dependencies.
@@ -1448,11 +1468,22 @@ RUN apt-get update \\
               libssl-dev \\
               wget \\
               {backend_dependencies} \\
-              python3-pip \\
+              {python_pip} \\
       && rm -rf /var/lib/apt/lists/*
 """.format(
-            backend_dependencies=backend_dependencies
+            backend_dependencies=backend_dependencies,
+            python_pip="python3.14-venv" if use_venv else "python3-pip",
         )
+        if use_venv:
+            df += """
+# Python packages go into a venv instead of Debian pip/wheel/setuptools.
+ENV VIRTUAL_ENV=/opt/venv-tritonserver
+RUN python3.14 -m venv ${VIRTUAL_ENV} \\
+      && apt-get purge -y python3.14-venv python3-pip-whl python3-setuptools-whl
+ENV PATH=${VIRTUAL_ENV}/bin:${PATH}
+
+RUN pip install --no-cache-dir --upgrade pip
+"""
 
     df += """
 # Set TCMALLOC_RELEASE_RATE for users setting LD_PRELOAD with tcmalloc
@@ -1506,9 +1537,37 @@ RUN pip3 install --upgrade pip \\
         \"numpy<2\" \\
         virtualenv
 """
+        elif use_venv:
+            df += """
+# Python backend deps go into the venv created above.
+# The .pth file lets the system python (embedded by the stub) see the venv.
+# It lives in /usr/local so the venv precedes Debian packages on sys.path,
+# also in virtualenvs created with --system-site-packages.
+RUN apt-get update \\
+      && apt-get install -y --no-install-recommends \\
+            libarchive-dev \\
+            libpython3-dev \\
+      && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir --upgrade numpy virtualenv \\
+      && mkdir -p /usr/local/lib/python3.14/dist-packages \\
+      && echo ${VIRTUAL_ENV}/lib/python3.14/site-packages \\
+            > /usr/local/lib/python3.14/dist-packages/venv-tritonserver.pth
+"""
+        elif "vllm" in backends:
+            df += """
+# Everything else the python backend needs (python3, headers, pip, wheel,
+# setuptools, numpy) already comes from the vLLM base image.
+RUN apt-get update \\
+      && apt-get install -y --no-install-recommends libarchive-dev \\
+      && rm -rf /var/lib/apt/lists/*
+"""
         else:
             df += """
 # python3, python3-pip and some pip installs required for the python backend
+# Ubuntu 26.04 apt-installs python3-packaging and python3-typing-extensions,
+# which pip cannot uninstall; install pip-managed copies so later upgrades
+# (e.g. pydantic via tritonfrontend[all]) never touch the Debian ones.
 RUN apt-get update \\
       && apt-get install -y --no-install-recommends \\
             python3 \\
@@ -1517,8 +1576,10 @@ RUN apt-get update \\
             python3-wheel \\
             python3-setuptools \\
             libpython3-dev \\
+      && pip3 install --ignore-installed packaging typing_extensions \\
       && pip3 install --upgrade \\
-            \"numpy<2\" \\
+            \"numpy<2; python_version < '3.13'\" \\
+            \"numpy; python_version >= '3.13'\" \\
             virtualenv \\
       && rm -rf /var/lib/apt/lists/*
 """
@@ -1676,7 +1737,7 @@ def create_build_dockerfiles(
     elif FLAGS.enable_gpu:
         base_image = default_build_container_image()
     else:
-        base_image = "ubuntu:24.04"
+        base_image = "ubuntu:26.04"
 
     # Unless --image=inference is given, the runtime image is the build image.
     # The cuda-dl-base inference-runtime image lacks libnvinfer-bin, so

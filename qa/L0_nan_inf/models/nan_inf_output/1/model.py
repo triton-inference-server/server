@@ -1,4 +1,4 @@
-# Copyright 2022-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -40,7 +40,7 @@ class TritonPythonModel:
         responses = []
         for _ in requests:
             # Include one of each specially parsed JSON value: nan, inf, and -inf
-            out_0 = np.array([np.nan, np.inf, np.NINF, 1, 2, 3], dtype=np.float32)
+            out_0 = np.array([np.nan, np.inf, -np.inf, 1, 2, 3], dtype=np.float32)
             out_tensor_0 = pb_utils.Tensor("OUTPUT0", out_0)
             responses.append(pb_utils.InferenceResponse([out_tensor_0]))
 
