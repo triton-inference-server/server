@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2022-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -52,16 +52,9 @@ echo ${TRITON_BACKEND_REPO_TAG}
 git clone --single-branch --depth=1 -b ${TRITON_BACKEND_REPO_TAG} ${TRITON_REPO_ORGANIZATION}/backend.git
 cd ..
 
-exec mkdocs serve -f $CONFIG > $LOG &
-PID=$!
-# Time for the compilation to finish. This needs to be increased if other repos
-# are added to the test
-sleep 20
-
-until [[ (-z `pgrep mkdocs`) ]]; do
-    kill -2 $PID
-    sleep 2
-done
+# `mkdocs build` runs the htmlproofer checks and exits on its own, so the
+# job cannot hang waiting for `mkdocs serve` to stop.
+timeout 600 mkdocs build -f $CONFIG > $LOG
 
 if [[ ! -z `grep "invalid url" $LOG` ]]; then
     cat $LOG
