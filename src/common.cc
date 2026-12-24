@@ -48,7 +48,11 @@ GetModelVersionFromString(const std::string& version_string, int64_t* version)
   }
 
   try {
-    *version = std::stol(version_string);
+    size_t consumed = 0;
+    *version = std::stol(version_string, &consumed);
+    if (consumed != version_string.size()) {
+      throw std::invalid_argument("trailing characters after numeric value");
+    }
   }
   catch (std::exception& e) {
     return TRITONSERVER_ErrorNew(
@@ -60,7 +64,7 @@ GetModelVersionFromString(const std::string& version_string, int64_t* version)
             .c_str());
   }
 
-  if (*version < 0) {
+  if (*version <= 0) {
     return TRITONSERVER_ErrorNew(
         TRITONSERVER_ERROR_INVALID_ARG,
         std::string(
