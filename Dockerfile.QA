@@ -386,6 +386,8 @@ RUN go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
 # user.
 WORKDIR /opt/tritonserver
 COPY --chown=1000:1000 --from=sdk /workspace/qa/ qa/
+# Core unit tests link libtritonserver_test.so and have no RPATH.
+COPY --from=cibase /workspace/lib/libtritonserver_test.so /opt/tritonserver/lib/
 
 # Remove CI tests that are meant to run only on build image and
 # install the tritonserver/triton python client APIs.

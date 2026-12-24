@@ -2303,6 +2303,10 @@ def cibase_build(
             os.path.join(repo_install_dir, "lib", "libtritonrepoagent_relocation.so"),
             os.path.join(ci_dir, "lib"),
         )
+        cmake_script.cp(
+            os.path.join(repo_install_dir, "lib", "libtritonserver_test.so"),
+            os.path.join(ci_dir, "lib"),
+        )
         cmake_script.cpdir(os.path.join(repo_install_dir, "python"), ci_dir)
 
     # Some of the backends are needed for CI testing
