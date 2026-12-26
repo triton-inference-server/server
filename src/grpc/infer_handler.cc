@@ -26,6 +26,10 @@
 
 #include "infer_handler.h"
 
+#include <algorithm>
+#include <array>
+#include <vector>
+
 #ifndef NDEBUG
 uint64_t
 NextUniqueId()
@@ -210,7 +214,28 @@ SetInferenceRequestMetadata(
       inference_request, request.id().c_str()));
 
   uint32_t flags = 0;
-  for (auto param : request.parameters()) {
+  // Use key order to keep validation errors independent of the map's address.
+  using Parameter = ::google::protobuf::Map<
+      std::string, inference::InferParameter>::value_type;
+  constexpr size_t kInlineParameterCapacity = 8;
+
+  const auto& parameters = request.parameters();
+  std::array<const Parameter*, kInlineParameterCapacity> inline_parameters;
+  std::vector<const Parameter*> overflow;
+  const Parameter** begin = inline_parameters.data();
+  if (parameters.size() > inline_parameters.size()) {
+    overflow.resize(parameters.size());
+    begin = overflow.data();
+  }
+  const Parameter** end = begin;
+  for (const auto& entry : parameters) {
+    *end++ = &entry;
+  }
+  std::sort(begin, end, [](const auto* lhs, const auto* rhs) {
+    return lhs->first < rhs->first;
+  });
+  for (auto it = begin; it != end; ++it) {
+    const auto& param = **it;
     if (param.first.compare("sequence_id") == 0) {
       const auto& infer_param = param.second;
       if (infer_param.parameter_choice_case() ==

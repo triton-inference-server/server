@@ -67,6 +67,13 @@ class TritonLoraConfig:
     is_registered: Optional[bool] = False
 
 
+def _create_vllm_request(model, inputs, batch_inputs: bool):
+    if batch_inputs:
+        # One OpenAI request contributes one item to Triton's dynamic batch.
+        inputs = {name: np.expand_dims(value, axis=0) for name, value in inputs.items()}
+    return model.create_request(inputs=inputs)
+
+
 def _create_vllm_generate_request(
     model,
     prompt,
@@ -74,6 +81,9 @@ def _create_vllm_generate_request(
     lora_config: TritonLoraConfig | None,
     echo_tensor_name: str | None,
     default_max_tokens: int,
+    return_finish_reason: bool = False,
+    *,
+    batch_inputs: bool = False,
 ):
     inputs = {}
     # Exclude non-sampling parameters so they aren't passed to vLLM
@@ -173,7 +183,9 @@ def _create_vllm_generate_request(
     inputs["sampling_parameters"] = [sampling_parameters]
     inputs["return_num_input_tokens"] = np.bool_([True])
     inputs["return_num_output_tokens"] = np.bool_([True])
-    return model.create_request(inputs=inputs)
+    if return_finish_reason:
+        inputs["return_finish_reason"] = np.bool_([True])
+    return _create_vllm_request(model, inputs, batch_inputs)
 
 
 def _create_trtllm_generate_request(
@@ -183,6 +195,7 @@ def _create_trtllm_generate_request(
     lora_config: TritonLoraConfig | None,
     echo_tensor_name: str | None,
     default_max_tokens: int,
+    return_finish_reason: bool = False,
 ):
     inputs = {}
     inputs["text_input"] = [[prompt]]
@@ -246,12 +259,16 @@ def _create_trtllm_generate_request(
 
     inputs["return_num_input_tokens"] = np.bool_([[True]])
     inputs["return_num_output_tokens"] = np.bool_([[True]])
+    if return_finish_reason:
+        inputs["return_finish_reason"] = np.bool_([[True]])
     return model.create_request(inputs=inputs)
 
 
 def _create_vllm_embedding_request(
     model,
     request: CreateEmbeddingRequest,
+    *,
+    batch_inputs: bool = False,
 ):
     inputs = {}
     embedding_request = {}
@@ -266,7 +283,7 @@ def _create_vllm_embedding_request(
     inputs["embedding_request"] = [json.dumps(embedding_request)]
     inputs["return_num_input_tokens"] = np.bool_([True])
     inputs["return_num_output_tokens"] = np.bool_([True])
-    return model.create_request(inputs=inputs)
+    return _create_vllm_request(model, inputs, batch_inputs)
 
 
 def _create_trtllm_embedding_request(
@@ -426,6 +443,25 @@ def _get_output(response: tritonserver._api._response.InferenceResponse) -> str:
     return ""
 
 
+def _get_finish_reason_from_response(
+    response: tritonserver._api._response.InferenceResponse,
+) -> Optional[str]:
+    """Extracts the finish reason string from a Triton inference response, if present."""
+    if "finish_reason" not in response.outputs:
+        return None
+
+    finish_reason_tensor = response.outputs["finish_reason"]
+    if finish_reason_tensor is None:
+        return None
+
+    finish_reason = _to_string(finish_reason_tensor).strip()
+    # vLLM backend serializes unfinished streaming outputs as str(None) == "None".
+    if not finish_reason or finish_reason == "None":
+        return None
+
+    return finish_reason
+
+
 def _get_logprobs_from_response(
     response: tritonserver._api._response.InferenceResponse,
 ) -> Optional[List[Dict]]:
@@ -465,6 +501,17 @@ def _get_logprobs_from_response(
         return None
 
 
+def _get_sampled_token_logprob(token_logprobs_dict: Dict) -> Dict:
+    """
+    Returns the entry of the token that was actually generated at a position.
+
+    vLLM inserts the sampled token first, with its rank in the vocabulary,
+    followed by the top-k tokens. The sampled token is not rank 1 whenever
+    sampling picks a less likely token, so it cannot be found by rank.
+    """
+    return next(iter(token_logprobs_dict.values()))
+
+
 def _get_openai_chat_format_logprobs_from_vllm_response(
     response: tritonserver._api._response.InferenceResponse,
 ) -> Optional[List[ChatCompletionTokenLogprob]]:
@@ -487,13 +534,12 @@ def _get_openai_chat_format_logprobs_from_vllm_response(
         if not token_logprobs_dict:
             continue
 
-        # Sort by rank to identify the selected token (rank=1 is always the chosen token)
+        # Sort by rank to list the top logprobs from most to least likely
         sorted_tokens = sorted(
             token_logprobs_dict.items(), key=lambda x: x[1].get("rank", sys.maxsize)
         )
 
-        # The first token (lowest rank) is the selected token
-        selected_token_id, selected_token_data = sorted_tokens[0]
+        selected_token_data = _get_sampled_token_logprob(token_logprobs_dict)
         selected_token = selected_token_data["decoded_token"]
         selected_logprob = selected_token_data["logprob"]
 
@@ -550,13 +596,12 @@ def _get_openai_completion_format_logprobs_from_vllm_response(
         if not token_logprobs_dict:
             continue
 
-        # Sort by rank to identify the selected token (rank=1 is always the chosen token)
+        # Sort by rank to list the top logprobs from most to least likely
         sorted_tokens = sorted(
             token_logprobs_dict.items(), key=lambda x: x[1].get("rank", sys.maxsize)
         )
 
-        # The first token (lowest rank) is the selected token
-        selected_token_id, selected_token_data = sorted_tokens[0]
+        selected_token_data = _get_sampled_token_logprob(token_logprobs_dict)
         selected_token = selected_token_data["decoded_token"]
         selected_logprob = selected_token_data["logprob"]
 
@@ -586,7 +631,7 @@ def _validate_triton_responses_non_streaming(
 ):
     num_responses = len(responses)
     if 1 <= num_responses <= 2:
-        if responses[-1].final != True:
+        if not responses[-1].final:
             raise ServerError("Unexpected internal error with incorrect response flags")
     else:
         raise ServerError(
@@ -612,6 +657,12 @@ def _get_guided_json_from_tool(
         if tool_name not in tools:
             raise ClientError(f"Tool '{tool_name}' has not been passed in `tools`.")
         tool = tools[tool_name]
+        # A function without "parameters" takes no arguments, so constrain
+        # the call to an empty JSON object.
+        if tool.parameters is None:
+            return json.dumps(
+                {"type": "object", "properties": {}, "additionalProperties": False}
+            )
         return tool.parameters.model_dump_json()
 
     return None
@@ -700,7 +751,7 @@ def _parse_lora_configs(
             except Exception:
                 # Model directory or model.json is malformed?
                 return None
-            if is_lora_enabled != True:
+            if not is_lora_enabled:
                 continue
         else:
             # TRT-LLM backend does not use model.json
@@ -723,7 +774,7 @@ def _parse_lora_configs(
                         lora_task_id += 1
         except ServerError as e:
             raise e
-        except Exception as e:
+        except Exception:
             # LoRA is enabled but its list is not provided or malformed?
             print(traceback.format_exc())
             return None

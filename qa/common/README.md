@@ -109,12 +109,12 @@ each has a flag that overrides it for one invocation:
 | `--frameworks` | `TRITON_MODELS_FRAMEWORKS` | all four |
 | `--upstream-version` | `NVIDIA_UPSTREAM_VERSION` | `build.py` `upstream_container_version` |
 | `--semver` | `TRITON_SEMVER` | `build.py` `release_version` |
-| `--ubuntu-image` | `UBUNTU_IMAGE` | `ubuntu:22.04` |
+| `--ubuntu-image` | `UBUNTU_IMAGE` | `ubuntu:26.04` |
 | `--pytorch-image` | `PYTORCH_IMAGE` | `nvcr.io/nvidia/pytorch:<version>-py3` |
 | `--tensorrt-image` | `TENSORRT_IMAGE` | `nvcr.io/nvidia/tensorrt:<version>-py3` |
 | `--onnx-version` | `ONNX_VERSION` | `1.22.0` |
 | `--onnx-opset` | `ONNX_OPSET` | `26` |
-| `--openvino-version` | `OPENVINO_VERSION` | `2024.5.0` |
+| `--openvino-version` | `OPENVINO_VERSION` | `2026.5.0` |
 | `--model-type` | `MODEL_TYPE` | unset |
 | `--runtime`, `--use-docker`, `--use-enroot` | `TRITON_MODELS_USE_DOCKER`, `TRITON_MODELS_USE_ENROOT` | auto |
 | `--nvidia-visible-devices` | `NVIDIA_VISIBLE_DEVICES` | `all` |

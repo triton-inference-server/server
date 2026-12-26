@@ -80,6 +80,48 @@ class GrpcTest(unittest.TestCase):
             "Server is not healthy after duplicate output request",
         )
 
+    def test_parameter_error_ordering_is_deterministic(self):
+        """Check deterministic parameter errors on both gRPC APIs."""
+        with grpc.insecure_channel("localhost:8001") as channel:
+            stub = service_pb2_grpc.GRPCInferenceServiceStub(channel)
+            for count in (2, 8, 9):
+                requests = []
+                expected_errors = []
+                for trial in range(12):
+                    keys = [f"param-{trial:02d}-{i:02d}" for i in range(count)]
+                    request = service_pb2.ModelInferRequest(
+                        model_name="simple", id=str(trial)
+                    )
+                    for key in keys:
+                        request.parameters[key].uint64_param = 1
+                    requests.append(request)
+                    expected_errors.append(
+                        f"invalid value type for '{keys[0]}' parameter, "
+                        "expected int64_param, bool_param, or string_param."
+                    )
+
+                with self.subTest(rpc="ModelInfer", parameter_count=count):
+                    for request, expected in zip(requests, expected_errors):
+                        with self.assertRaises(grpc.RpcError) as ctx:
+                            stub.ModelInfer(request, timeout=10)
+                        self.assertEqual(
+                            ctx.exception.code(), grpc.StatusCode.INVALID_ARGUMENT
+                        )
+                        self.assertEqual(ctx.exception.details(), expected)
+
+                with self.subTest(rpc="ModelStreamInfer", parameter_count=count):
+                    responses = stub.ModelStreamInfer(iter(requests), timeout=10)
+                    self.assertEqual(
+                        [
+                            (response.infer_response.id, response.error_message)
+                            for response in responses
+                        ],
+                        [
+                            (request.id, error)
+                            for request, error in zip(requests, expected_errors)
+                        ],
+                    )
+
     def test_bytes_contents_many_elements_serialization(self):
         """
         Regression test for InferGRPCToInput bytes_contents pre-allocation.

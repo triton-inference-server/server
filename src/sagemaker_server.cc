@@ -346,6 +346,16 @@ SagemakerAPIServer::ParseSageMakerRequest(
                  TRITONSERVER_ERROR_INVALID_ARG,
                  "'url' property is required and must not be empty"));
   }
+  // A JSON string may contain an embedded NUL. TritonJson::AsString()
+  // preserves it, but storing the value via c_str() below would truncate it
+  // to an empty string, which makes filesystem::absolute() throw in
+  // SageMakerMMELoadModel(). Reject such values explicitly.
+  if (url_string.find('\0') != std::string::npos) {
+    HTTP_RESPOND_IF_ERR(
+        req, TRITONSERVER_ErrorNew(
+                 TRITONSERVER_ERROR_INVALID_ARG,
+                 "'url' property must not contain a NUL character"));
+  }
 
   std::filesystem::path url_path(url_string);
   url_path = std::filesystem::absolute(
@@ -364,7 +374,8 @@ SagemakerAPIServer::ParseSageMakerRequest(
   }
 
   if (action == "load") {
-    (*parse_map)["url"] = url_string.c_str();
+    // Preserve the full length: c_str() truncates at an embedded NUL.
+    (*parse_map)["url"] = url_string;
   }
   (*parse_map)["model_name_hash"] = model_name_string.c_str();
 
@@ -989,6 +1000,13 @@ SagemakerAPIServer::SageMakerMMELoadModel(
   std::string url_string = parse_map.at("url");
   std::string model_name_hash = parse_map.at("model_name_hash");
   std::string target_model = parse_map.at("target_model");
+
+  // Defensive check: an empty URL would make std::filesystem::absolute()
+  // throw an uncaught exception and terminate the whole server process.
+  if (url_string.empty() || url_string.find('\0') != std::string::npos) {
+    evhtp_send_reply(req, EVHTP_RES_BADREQ);
+    return;
+  }
 
   std::filesystem::path url_path(url_string);
   url_path = std::filesystem::absolute(

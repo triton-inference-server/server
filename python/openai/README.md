@@ -46,7 +46,7 @@
 docker run -it --net=host --gpus all --rm \
   -v ${HOME}/.cache/huggingface:/root/.cache/huggingface \
   -e HF_TOKEN \
-  nvcr.io/nvidia/tritonserver:26.10-vllm-python-py3
+  nvcr.io/nvidia/tritonserver:26.12-vllm-python-py3
 ```
 
 2. Launch the OpenAI-compatible Triton Inference Server:
@@ -233,6 +233,14 @@ pip install -r requirements-test.txt
 pytest -v tests/
 ```
 
+From `python/openai`, the following commands install the middleware test
+dependencies and run the checks on a CPU machine without a Triton server or model.
+
+```bash
+python -m pip install -c requirements.txt -r requirements-test.txt fastapi httpx
+python -m pytest -q -o "python_files=test_*middleware.py" tests
+```
+
 ### LoRA Adapters
 
 If the command line argument `--lora-separator=<separator_string>` is provided
@@ -355,7 +363,7 @@ Currently, OpenAI-Compatible Frontend supports loading embedding models and embe
 docker run -it --net=host --gpus all --rm \
   -v ${HOME}/.cache/huggingface:/root/.cache/huggingface \
   -e HF_TOKEN \
-  nvcr.io/nvidia/tritonserver:26.10-vllm-python-py3
+  nvcr.io/nvidia/tritonserver:26.12-vllm-python-py3
 ```
 
 2. Launch the OpenAI-compatible Triton Inference Server:
@@ -451,7 +459,7 @@ docker run -it --net=host --gpus all --rm \
   -v ${HOME}/.cache/huggingface:/root/.cache/huggingface \
   -e HF_TOKEN \
   -e TRTLLM_ORCHESTRATOR=1 \
-  nvcr.io/nvidia/tritonserver:26.10-trtllm-python-py3
+  nvcr.io/nvidia/tritonserver:26.12-trtllm-python-py3
 ```
 
 2. Install dependencies inside the container:
@@ -690,6 +698,8 @@ python3 openai_frontend/main.py \
 
 During streaming, the tool-call parser re-parses the entire accumulated output with each new chunk. This means that very large tool-call arguments can significantly increase per-request CPU and memory usage. The `--max-tool-call-parse-bytes` flag sets a limit on the maximum number of bytes the streaming tool parser will process per request. If a streamed response exceeds this limit, the stream is truncated with finish_reason="length" and backend inference is cancelled.
 The default limit is 128 KiB (131,072 bytes). Increase this value if you expect larger tool-call payloads.
+
+Note that `finish_reason` is also `"length"` when generation stops because the request reached `max_tokens`. The finish reason is propagated from the backend for vLLM models.
 Example usage:
 ```
 python3 openai_frontend/main.py \
@@ -912,17 +922,16 @@ The OpenAI-compatible server supports restricting access to specific API endpoin
 
 ### Configuration
 
-Use the `--openai-restricted-api` command-line argument to configure endpoint restrictions:
+Pass the API list, header name, and header value as three separate arguments to `--openai-restricted-api`.
 
 ```
 --openai-restricted-api <API_1>,<API_2>,... <restricted-key> <restricted-value>
 ```
 
 - **`API`**: A comma-separated list of APIs to be included in this group. Note that currently a given API is not allowed to be included in multiple groups. The following protocols / APIs are recognized:
-  - **inference**: Chat completions and text completions endpoints
+  - **inference**: Chat completions, text completions, and embeddings
     - `POST /v1/chat/completions`
     - `POST /v1/completions`
-  - **embedding**: Embedding endpoint
     - `POST /v1/embeddings`
   - **model-repository**: Model listing, information, and dynamic load/unload endpoints
     - `GET /v1/models`
@@ -941,7 +950,7 @@ Use the `--openai-restricted-api` command-line argument to configure endpoint re
 
 #### Restrict Inference API Endpoints Only
 ```bash
---openai-restricted-api "inference api-key my-secret-key"
+--openai-restricted-api inference api-key my-secret-key
 ```
 
 Clients must include the header:
@@ -954,11 +963,11 @@ curl -H "api-key: my-secret-key" \
 #### Restrict Multiple API Endpoints
 ```bash
 # Different authentication for different APIs
---openai-restricted-api "inference user-key user-secret" \
---openai-restricted-api "model-repository admin-key admin-secret"
+--openai-restricted-api inference user-key user-secret \
+--openai-restricted-api model-repository admin-key admin-secret
 
-# Multiple APIs in single argument with shared authentication
---openai-restricted-api "inference,model-repository shared-key shared-secret"
+# Use the same header for both API groups
+--openai-restricted-api inference,model-repository shared-key shared-secret
 ```
 
 ## HTTP Request Body Size Limit

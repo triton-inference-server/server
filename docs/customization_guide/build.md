@@ -57,15 +57,15 @@ following platforms. See [Building on Unsupported
 Platforms](#building-on-unsupported-platforms) if you are attempting
 to build Triton on a platform that is not listed here.
 
-* [Ubuntu 22.04, x86-64](#building-for-ubuntu-2204)
+* [Ubuntu 26.04, x86-64](#building-for-ubuntu-2604)
 
 If you are developing or debugging Triton, see [Development and
 Incremental Builds](#development-and-incremental-builds) for information
 on how to perform incremental build.
 
-## Building for Ubuntu 22.04
+## Building for Ubuntu 26.04
 
-For Ubuntu-22.04, build.py supports both a Docker build and a
+For Ubuntu 26.04, build.py supports both a Docker build and a
 non-Docker build.
 
 * [Build using Docker](#building-with-docker) and the PyTorch
@@ -107,7 +107,7 @@ building with Docker.
     image pulled from [NGC](https://ngc.nvidia.com) that contains the
     CUDA, cuDNN, TensorRT and other dependencies that are required to
     build Triton. When building without GPU support, the *min* image
-    is the standard ubuntu:24.04 image.
+    is the standard ubuntu:26.04 image.
 
   * Run the cmake_build script within the *tritonserver_buildbase*
     image to actually build Triton. The cmake_build script performs
@@ -431,7 +431,7 @@ platforms by reading the above documentation and then follow the
 process for the supported platform that most closely matches the
 platform you are interested in (for example, if you are trying to
 build for RHEL/x86-64 then follow the [Building for Ubuntu
-22.04](#building-for-ubuntu-2204) process. You will likely need to
+26.04](#building-for-ubuntu-2604) process. You will likely need to
 make changes in the following areas and then manually run docker_build
 and cmake_build or the equivalent commands to perform a build.
 

@@ -26,6 +26,10 @@
 //
 
 #include "command_line_parser.h"
+
+#if defined(TRITON_ENABLE_HTTP) && defined(TRITON_ENABLE_METRICS)
+#include "orca_http.h"
+#endif
 constexpr const char* GLOBAL_OPTION_GROUP = "";
 
 #ifdef _WIN32
@@ -345,6 +349,9 @@ enum TritonOptionId {
   OPTION_METRICS_PORT,
   OPTION_METRICS_INTERVAL_MS,
   OPTION_METRICS_CONFIG,
+#ifdef TRITON_ENABLE_HTTP
+  OPTION_ORCA_METRICS_CONFIG,
+#endif  // TRITON_ENABLE_HTTP
 #endif  // TRITON_ENABLE_METRICS
 #ifdef TRITON_ENABLE_TRACING
   OPTION_TRACE_FILEPATH,
@@ -502,8 +509,13 @@ TritonParser::SetupOptions()
   http_options_.push_back(
       {OPTION_HTTP_MAX_INPUT_SIZE, "http-max-input-size", Option::ArgInt,
        ("Maximum allowed HTTP request input size in bytes. For compressed "
-        "requests, this also limits the decompressed size. Default is " +
-        std::to_string(HTTP_DEFAULT_MAX_INPUT_SIZE) + " bytes (64MB).")});
+        "requests, this also limits the decompressed size. For JSON requests, "
+        "this also limits the memory used to parse the request. The value must "
+        "be at least " +
+        std::to_string(HTTP_JSON_PARSE_SIZE_MIN) + " bytes (" +
+        std::to_string(HTTP_JSON_PARSE_SIZE_MIN >> 20) + "MiB). Default is " +
+        std::to_string(HTTP_DEFAULT_MAX_INPUT_SIZE) + " bytes (" +
+        std::to_string(HTTP_DEFAULT_MAX_INPUT_SIZE >> 20) + "MiB).")});
   http_options_.push_back(
       {OPTION_HTTP_RESTRICTED_API, "http-restricted-api",
        "<string>:<string>=<string>",
@@ -732,6 +744,12 @@ TritonParser::SetupOptions()
        "Specify a metrics-specific configuration setting. The format of this "
        "flag is --metrics-config=<setting>=<value>. It can be specified "
        "multiple times."});
+#ifdef TRITON_ENABLE_HTTP
+  metric_options_.push_back(
+      {OPTION_ORCA_METRICS_CONFIG, "orca-metrics-config", Option::ArgStr,
+       "Path to a JSON file mapping Prometheus gauges to HTTP ORCA named "
+       "metrics on the generation endpoints."});
+#endif  // TRITON_ENABLE_HTTP
 #endif  // TRITON_ENABLE_METRICS
 
 #ifdef TRITON_ENABLE_TRACING
@@ -1414,6 +1432,12 @@ TritonParser::Parse(int argc, char** argv)
             throw ParseException(
                 "Error: --http-max-input-size must be greater than 0.");
           }
+          if (static_cast<size_t>(temp_input_size) < HTTP_JSON_PARSE_SIZE_MIN) {
+            throw ParseException(
+                "Error: --http-max-input-size must be at least " +
+                std::to_string(HTTP_JSON_PARSE_SIZE_MIN) + " bytes (" +
+                std::to_string(HTTP_JSON_PARSE_SIZE_MIN >> 20) + "MiB).");
+          }
           lparams.http_max_input_size_ = temp_input_size;
           break;
         }
@@ -1595,6 +1619,24 @@ TritonParser::Parse(int argc, char** argv)
           lparams.metrics_config_settings_.push_back(
               ParseMetricsConfigOption(optarg));
           break;
+#ifdef TRITON_ENABLE_HTTP
+        case OPTION_ORCA_METRICS_CONFIG: {
+          if (lparams.orca_metrics_options_.config) {
+            throw ParseException(
+                "--orca-metrics-config may only be specified once");
+          }
+          auto* err = OrcaMetricsConfig::Load(
+              optarg, &lparams.orca_metrics_options_.config);
+          if (err != nullptr) {
+            const std::string message = TRITONSERVER_ErrorMessage(err);
+            TRITONSERVER_ErrorDelete(err);
+            throw ParseException(
+                std::string("--orca-metrics-config '") + optarg +
+                "': " + message);
+          }
+          break;
+        }
+#endif  // TRITON_ENABLE_HTTP
 #endif  // TRITON_ENABLE_METRICS
 
 #ifdef TRITON_ENABLE_TRACING
@@ -1844,6 +1886,11 @@ TritonParser::Parse(int argc, char** argv)
 #endif  // TRITON_ENABLE_VERTEX_AI
 
 #ifdef TRITON_ENABLE_METRICS
+#ifdef TRITON_ENABLE_HTTP
+  lparams.orca_metrics_options_.enabled = lparams.allow_metrics_;
+  lparams.orca_metrics_options_.model_namespacing =
+      lparams.enable_model_namespacing_;
+#endif  // TRITON_ENABLE_HTTP
   lparams.allow_gpu_metrics_ &= lparams.allow_metrics_;
   lparams.allow_cpu_metrics_ &= lparams.allow_metrics_;
   // Set metrics_address to default if never specified

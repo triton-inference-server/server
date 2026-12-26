@@ -77,6 +77,24 @@ class PythonTest(unittest.TestCase):
         )
         return shm0_handle
 
+    def _skip_without_versioned_numpy_dlpack(self):
+        # NumPy exports versioned DLPack capsules from version 2.1.
+        if np.lib.NumpyVersion(np.__version__) < "2.1.0":
+            self.skipTest(f"NumPy {np.__version__} cannot export versioned capsules")
+
+    def _dlpack_capsule_infer(self, client, mode):
+        # The dlpack_capsule model returns INPUT0 through
+        # pb_utils.Tensor.from_dlpack(), using the DLPack source named by mode.
+        input_data = np.array([1, 2, 3, 4], dtype=np.float32)
+        inputs = [
+            httpclient.InferInput(
+                "INPUT0", input_data.shape, np_to_triton_dtype(input_data.dtype)
+            )
+        ]
+        inputs[0].set_data_from_numpy(input_data)
+        result = client.infer("dlpack_capsule", inputs, parameters={"mode": mode})
+        np.testing.assert_array_equal(result.as_numpy("OUTPUT0"), input_data)
+
     def _optional_input_infer(self, model_name, has_input0, has_input1):
         with httpclient.InferenceServerClient(f"{_tritonserver_ipaddr}:8000") as client:
             shape = (1,)
@@ -244,6 +262,23 @@ class PythonTest(unittest.TestCase):
                     )
                     client.unregister_cuda_shared_memory()
                     cuda_shared_memory.destroy_shared_memory_region(shm0_handle)
+
+        def test_dlpack_capsule_gpu(self):
+            # CuPy GPU tensors as a default capsule (versioned since CuPy 14),
+            # an explicit legacy capsule, an explicit versioned capsule, and
+            # the array itself.
+            with self._shm_leak_detector.Probe():
+                with httpclient.InferenceServerClient(
+                    f"{_tritonserver_ipaddr}:8000"
+                ) as client:
+                    for mode in (
+                        "gpu_default",
+                        "gpu_legacy",
+                        "gpu_versioned",
+                        "gpu_array",
+                    ):
+                        with self.subTest(mode=mode):
+                            self._dlpack_capsule_infer(client, mode)
 
     def test_async_infer(self):
         model_name = "identity_uint8"
@@ -542,6 +577,48 @@ class PythonTest(unittest.TestCase):
                 self.assertTrue(np.all(output0 == result.as_numpy("OUTPUT0")))
                 self.assertTrue(np.all(output1 == result.as_numpy("OUTPUT1")))
                 self.assertTrue(np.all(output2 == result.as_numpy("OUTPUT2")))
+
+    def test_dlpack_capsule_cpu(self):
+        # NumPy CPU tensors as a legacy and a versioned capsule.
+        with self._shm_leak_detector.Probe():
+            with httpclient.InferenceServerClient(
+                f"{_tritonserver_ipaddr}:8000"
+            ) as client:
+                for mode in ("cpu_legacy", "cpu_versioned"):
+                    with self.subTest(mode=mode):
+                        if mode == "cpu_versioned":
+                            self._skip_without_versioned_numpy_dlpack()
+                        self._dlpack_capsule_infer(client, mode)
+
+    def test_dlpack_capsule_unsupported(self):
+        # A capsule that was already consumed, a capsule that is not a DLPack
+        # tensor, and a read-only tensor must be rejected with an error, and
+        # the stub must keep serving requests afterwards.
+        with self._shm_leak_detector.Probe():
+            with httpclient.InferenceServerClient(
+                f"{_tritonserver_ipaddr}:8000"
+            ) as client:
+                for mode, expected_error in (
+                    (
+                        "consumed_capsule",
+                        "Unsupported DLPack capsule 'used_dltensor'",
+                    ),
+                    (
+                        "foreign_capsule",
+                        "Unsupported DLPack capsule 'not_a_dltensor'",
+                    ),
+                    (
+                        "cpu_readonly",
+                        "Read-only DLPack tensors are not supported",
+                    ),
+                ):
+                    with self.subTest(mode=mode):
+                        if mode == "cpu_readonly":
+                            self._skip_without_versioned_numpy_dlpack()
+                        with self.assertRaises(InferenceServerException) as ex:
+                            self._dlpack_capsule_infer(client, mode)
+                        self.assertIn(expected_error, str(ex.exception))
+                        self._dlpack_capsule_infer(client, "cpu_legacy")
 
 
 if __name__ == "__main__":

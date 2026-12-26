@@ -440,3 +440,64 @@ https://github.com/triton-inference-server/tensorrtllm_backend?tab=readme-ov-fil
 The vLLM backend uses the custom metrics API to track and expose specific metrics about
 LLMs to Triton:
 https://github.com/triton-inference-server/vllm_backend?tab=readme-ov-file#triton-metrics
+
+## ORCA load metrics on HTTP generation endpoints
+
+Start Triton with `--orca-metrics-config=/path/to/orca.json` to map
+Prometheus gauges to ORCA named metrics for `/generate` and
+`/generate_stream`. Triton reads and validates this JSON file at startup.
+
+```json
+{
+  "orca": {
+    "schema_version": 1,
+    "named_metrics": {
+      "triton_pending_requests": {
+        "source": "nv_inference_pending_request_count",
+        "scope": "request_model",
+        "aggregation": "single"
+      }
+    }
+  }
+}
+```
+
+Send `endpoint-load-metrics-format: json` or
+`endpoint-load-metrics-format: text` to opt in.
+
+```text
+endpoint-load-metrics: JSON {"named_metrics":{"triton_pending_requests":2}}
+endpoint-load-metrics: TEXT named_metrics.triton_pending_requests=2
+```
+
+`source` is the exact Prometheus metric name. Optional `labels` match
+case-sensitive string values and allow additional labels on the sample.
+`scope` controls which metrics Triton includes in the ORCA report.
+
+- `request_model` returns only matching metrics for the model and version
+  that served the request.
+- `fixed` (default) returns all metrics that match their configured mappings,
+  regardless of which model served the request. Use it for server-wide gauges
+  or metrics from a specific ensemble component.
+
+Triton omits `request_model` mappings when the model identity is unavailable
+or model namespacing is enabled.
+
+`single` is the default and only supported aggregation. It requires exactly
+one matching gauge sample with a finite, nonnegative value. Duplicate names,
+unknown fields, and unsupported scope or aggregation values cause startup to
+fail. Triton omits missing, ambiguous, or invalid samples. It also omits the header
+when metrics are disabled, all mappings are omitted, or the filtered header
+value exceeds 4096 bytes. Inference continues in each case. Starting without
+the config flag uses the legacy KV-cache report.
+
+For a blocking model such as native PyTorch, `nv_inference_pending_request_count`
+measures requests still waiting in Triton's scheduler. Asynchronous LLM backends
+can have a separate queue after Triton hands off the request. When an engine
+publishes a waiting gauge to Triton, give the engine and scheduler gauges
+separate output names. For example, TensorRT-LLM C++ inflight backend versions
+that export `nv_trt_llm_request_metrics` report active minus scheduled requests
+for the `request_type: waiting` series. Use the `model` and `version` labels
+observed in `/metrics`.
+
+Configured ORCA metrics are currently supported on Triton’s native HTTP `/generate` and `/generate_stream` endpoints. SageMaker `/invocations` and Triton `/infer` endpoints are still a WIP.

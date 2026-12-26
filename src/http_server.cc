@@ -41,6 +41,7 @@
 #include <thread>
 
 #include "classification.h"
+#include "orca_http.h"
 
 #define TRITONJSON_STATUSTYPE TRITONSERVER_Error*
 #define TRITONJSON_STATUSRETURN(M) \
@@ -1197,7 +1198,8 @@ HTTPAPIServer::HTTPAPIServer(
     const std::shared_ptr<SharedMemoryManager>& shm_manager, const int32_t port,
     const bool reuse_port, const std::string& address,
     const std::string& header_forward_pattern, const int thread_cnt,
-    const size_t max_input_size, const RestrictedFeatures& restricted_apis)
+    const size_t max_input_size, const RestrictedFeatures& restricted_apis,
+    const OrcaMetricsOptions& orca_metrics_options)
     : HTTPServer(port, reuse_port, address, header_forward_pattern, thread_cnt),
       server_(server), trace_manager_(trace_manager), shm_manager_(shm_manager),
       allocator_(nullptr), server_regex_(R"(/v2(?:/health/(live|ready))?)"),
@@ -1210,7 +1212,8 @@ HTTPAPIServer::HTTPAPIServer(
       cudasharedmemory_regex_(
           R"(/v2/cudasharedmemory(?:/region/([^/]+))?/(status|register|unregister))"),
       trace_regex_(R"(/v2/trace/setting)"), max_input_size_(max_input_size),
-      restricted_apis_(restricted_apis)
+      restricted_apis_(restricted_apis),
+      orca_metrics_options_(orca_metrics_options)
 {
   // FIXME, don't cache server metadata. The http endpoint should
   // not be deciding that server metadata will not change during
@@ -3272,7 +3275,22 @@ HTTPAPIServer::EVBufferToJson(
             .c_str());
   }
 
-  RETURN_IF_ERR(document->Parse(json_base, length));
+  // The parsed JSON uses more memory than the request body, so the maximum
+  // input size also limits the memory used to parse it.
+  bool limit_exceeded = false;
+  TRITONSERVER_Error* err = document->ParseWithMemoryLimit(
+      json_base, length, max_input_size_, &limit_exceeded);
+  if (limit_exceeded) {
+    TRITONSERVER_ErrorDelete(err);
+    return TRITONSERVER_ErrorNew(
+        TRITONSERVER_ERROR_INVALID_ARG,
+        ("request JSON of " + std::to_string(length) +
+         " bytes exceeds the maximum allowed input size of " +
+         std::to_string(max_input_size_) +
+         " bytes when parsed. Use --http-max-input-size to increase the limit.")
+            .c_str());
+  }
+  RETURN_IF_ERR(err);
 
   return nullptr;  // success
 }
@@ -3505,12 +3523,13 @@ HTTPAPIServer::HandleGenerate(
         server_.get(), req, GetResponseCompressionType(req),
         generate_stream_request_schema_.get(),
         generate_stream_response_schema_.get(), streaming, irequest_shared,
-        shm_manager_, max_input_size_));
+        shm_manager_, max_input_size_, orca_metrics_options_));
   } else {
     generate_request.reset(new GenerateRequestClass(
         server_.get(), req, GetResponseCompressionType(req),
         generate_request_schema_.get(), generate_response_schema_.get(),
-        streaming, irequest_shared, shm_manager_, max_input_size_));
+        streaming, irequest_shared, shm_manager_, max_input_size_,
+        orca_metrics_options_));
   }
   generate_request->trace_ = trace;
 
@@ -4297,14 +4316,22 @@ HTTPAPIServer::InferRequestClass::FinalizeResponse(
       RETURN_IF_ERR(shape_json.AppendUInt(actual_class_count));
       RETURN_IF_ERR(output_json.Add("shape", std::move(shape_json)));
 
-      evbuffer_free(info->evbuffer_);
-      info->evbuffer_ = nullptr;
+      // A zero-byte output has no evbuffer to free.
+      if (info->evbuffer_ != nullptr) {
+        evbuffer_free(info->evbuffer_);
+        info->evbuffer_ = nullptr;
+      }
 
-      void* buffer;
       byte_size = serialized.size();
-      RETURN_IF_ERR(AllocEVBuffer(byte_size, &info->evbuffer_, &buffer));
-      memcpy(buffer, serialized.c_str(), byte_size);
-      base = reinterpret_cast<const void*>(buffer);
+      if (byte_size > 0) {
+        void* buffer;
+        RETURN_IF_ERR(AllocEVBuffer(byte_size, &info->evbuffer_, &buffer));
+        memcpy(buffer, serialized.c_str(), byte_size);
+        base = reinterpret_cast<const void*>(buffer);
+      } else {
+        // An empty result needs no buffer.
+        base = nullptr;
+      }
       datatype = TRITONSERVER_TYPE_BYTES;
     } else {
       const char* datatype_str = TRITONSERVER_DataTypeString(datatype);
@@ -4508,30 +4535,14 @@ HTTPAPIServer::GenerateRequestClass::StartResponse(
 
 
 #ifdef TRITON_ENABLE_METRICS
-  // logic to add kv_cache metrics to response header
-  // Get the metrics in Prometheus format
-
-  // ENDPOINT_LOAD_METRICS_TYPE is request header that specifies which load
-  // report format `endpoint-load-metrics` will be in. If not present, the
-  // response header will not be written and the feature is disabled.
-  //
-  // The valid values for ENDPOINT_LOAD_METRICS_TYPE header are:
-  //
-  // "text"
-  // "json"
-  //
-  // Any other value will have behavior equivalent to being unset while also
-  // logging an error.
-  auto server = infer_request->EvHtpServer();
-  const char* orca_metric_format = nullptr;
-  evhtp_header_t* metric_format_header =
+  // Generation responses take a single ORCA snapshot when headers start.
+  const auto* format =
       evhtp_headers_find_header(req->headers_in, ENDPOINT_LOAD_METRICS_TYPE);
-
-  if (metric_format_header != nullptr) {
-    orca_metric_format = metric_format_header->val;
-  }
-  if (orca_metric_format != nullptr && server != nullptr) {
-    SetEndpointLoadMetricsHeader(req, orca_metric_format, server);
+  if (format != nullptr && format->val != nullptr) {
+    SetEndpointLoadMetricsHeader(
+        req, format->val, infer_request->server_,
+        infer_request->orca_metrics_options_,
+        infer_request->orca_model_ ? &*infer_request->orca_model_ : nullptr);
   }
 #endif  // TRITON_ENABLE_METRICS
 
@@ -4643,12 +4654,22 @@ HTTPAPIServer::GenerateRequestClass::FinalizeResponse(
   int64_t model_version;
   RETURN_IF_ERR(TRITONSERVER_InferenceResponseModel(
       response, &model_name, &model_version));
+  const auto version = std::to_string(model_version);
+#ifdef TRITON_ENABLE_METRICS
+  // Capture the identity before the first callback queues StartResponse.
+  // The response API does not expose the model namespace.
+  if (response_count_.load(std::memory_order_relaxed) == 0 &&
+      orca_metrics_options_.config && orca_metrics_options_.enabled &&
+      orca_metrics_options_.config->HasRequestScopedSelectors() &&
+      !orca_metrics_options_.model_namespacing && model_name[0] != '\0' &&
+      model_version >= 0) {
+    orca_model_.emplace(OrcaModelIdentity{model_name, version});
+  }
+#endif  // TRITON_ENABLE_METRICS
   triton_outputs.emplace(
       "model_name", TritonOutput(TritonOutput::Type::RESERVED, model_name));
   triton_outputs.emplace(
-      "model_version",
-      TritonOutput(
-          TritonOutput::Type::RESERVED, std::to_string(model_version)));
+      "model_version", TritonOutput(TritonOutput::Type::RESERVED, version));
 
   // If the response has any parameters, convert them to JSON.
   uint32_t parameter_count;
@@ -5012,11 +5033,13 @@ HTTPAPIServer::Create(
     const bool reuse_port, const std::string& address,
     const std::string& header_forward_pattern, const int thread_cnt,
     const size_t max_input_size, const RestrictedFeatures& restricted_features,
-    std::unique_ptr<HTTPServer>* http_server)
+    std::unique_ptr<HTTPServer>* http_server,
+    const OrcaMetricsOptions& orca_metrics_options)
 {
   http_server->reset(new HTTPAPIServer(
       server, trace_manager, shm_manager, port, reuse_port, address,
-      header_forward_pattern, thread_cnt, max_input_size, restricted_features));
+      header_forward_pattern, thread_cnt, max_input_size, restricted_features,
+      orca_metrics_options));
 
   const std::string addr = address + ":" + std::to_string(port);
   LOG_INFO << "Started HTTPService at " << addr;

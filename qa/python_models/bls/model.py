@@ -28,7 +28,7 @@ import os
 import sys
 import threading
 import unittest
-from multiprocessing import Pool
+from multiprocessing import get_all_start_methods, get_context
 
 import numpy as np
 import torch
@@ -577,7 +577,13 @@ class PBBLSTest(unittest.TestCase):
         else:
             func_name = bls_add_sub
 
-            pool = Pool(10)
+            # Python 3.14 made forkserver the POSIX default. Workers must be
+            # forked to inherit the stub's triton_python_backend_utils state,
+            # so request fork wherever it exists (not on Windows).
+            if "fork" in get_all_start_methods():
+                pool = get_context("fork").Pool(10)
+            else:
+                pool = get_context().Pool(10)
             pool.map(func_name, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
             pool.close()
             pool.join()
