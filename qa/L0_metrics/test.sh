@@ -68,7 +68,12 @@ function check_unit_test() {
 }
 
 function run_and_check_server() {
+    # run_server leaves errexit on; restore the caller's state so a failing
+    # client still prints its logs and sets RET.
+    local errexit_was_set=0
+    if [[ -o errexit ]]; then errexit_was_set=1; fi
     run_server
+    if [ "$errexit_was_set" -eq 0 ]; then set +e; fi
     if [ "$SERVER_PID" == "0" ]; then
       echo -e "\n***\n*** Failed to start $SERVER\n***"
       cat $SERVER_LOG
