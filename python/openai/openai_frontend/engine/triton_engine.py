@@ -301,7 +301,7 @@ class TritonLLMEngine(LLMEngine):
         logprobs_data = None
         if request.logprobs:
             openai_logprobs = _get_openai_chat_format_logprobs_from_vllm_response(
-                response
+                response, request.top_logprobs
             )
             if openai_logprobs:
                 logprobs_data = ChatCompletionLogprobs(content=openai_logprobs)
@@ -846,7 +846,7 @@ class TritonLLMEngine(LLMEngine):
             chunk_logprobs = None
             if request.logprobs:
                 openai_logprobs = _get_openai_chat_format_logprobs_from_vllm_response(
-                    response
+                    response, request.top_logprobs
                 )
                 if openai_logprobs:
                     chunk_logprobs = ChatCompletionLogprobs(content=openai_logprobs)

@@ -57,14 +57,20 @@ def vllm_logprobs(monkeypatch):
     )
 
 
-def test_chat_logprobs_report_sampled_token(vllm_logprobs):
-    content = triton_utils._get_openai_chat_format_logprobs_from_vllm_response(None)
+@pytest.mark.parametrize(
+    "top_logprobs, expected",
+    [(None, [" elephant", " the", " cat"]), (2, [" elephant", " the"]), (0, [])],
+)
+def test_chat_logprobs_report_sampled_token(vllm_logprobs, top_logprobs, expected):
+    content = triton_utils._get_openai_chat_format_logprobs_from_vllm_response(
+        None, top_logprobs
+    )
 
     assert [c.token for c in content] == ["Hello", " cat", " sat"]
     assert [c.logprob for c in content] == [-0.1, -3.0, -0.3]
     assert content[1].bytes == list(" cat".encode("utf-8"))
     # top_logprobs stay ordered from most to least likely
-    assert [t.token for t in content[1].top_logprobs] == [" elephant", " the", " cat"]
+    assert [t.token for t in content[1].top_logprobs] == expected
 
 
 def test_completion_logprobs_report_sampled_token(vllm_logprobs):

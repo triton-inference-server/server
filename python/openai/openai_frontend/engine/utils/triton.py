@@ -514,12 +514,14 @@ def _get_sampled_token_logprob(token_logprobs_dict: Dict) -> Dict:
 
 def _get_openai_chat_format_logprobs_from_vllm_response(
     response: tritonserver._api._response.InferenceResponse,
+    top_logprobs: Optional[int] = None,
 ) -> Optional[List[ChatCompletionTokenLogprob]]:
     """
     Convert logprobs from a Triton inference response (vLLM backend) to OpenAI chat completion format.
 
     Args:
         response: Triton inference response containing logprobs output.
+        top_logprobs: Maximum number of alternatives per token, or None to keep all.
 
     Returns:
         List of ChatCompletionTokenLogprob objects, or None if no logprobs available.
@@ -547,7 +549,8 @@ def _get_openai_chat_format_logprobs_from_vllm_response(
         token_bytes = list(selected_token.encode("utf-8"))
 
         top_logprobs_list = []
-        for token_id, token_data in sorted_tokens:
+        # vLLM also includes the sampled token when it falls outside the top k.
+        for token_id, token_data in sorted_tokens[:top_logprobs]:
             decoded_token = token_data["decoded_token"]
             top_logprobs_list.append(
                 TopLogprob(
