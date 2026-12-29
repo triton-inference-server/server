@@ -150,6 +150,24 @@ kill $SERVER_PID
 wait $SERVER_PID
 
 # TrtDynamicShapeTest.test_load_default_optimization_profile
+SERVER_ARGS+=" --model-control-mode=explicit --load-model=plan_float32_float32_float32 --metrics-interval-ms=100"
+SERVER_ARGS+=" --pinned-memory-pool-byte-size=524288"
+if [ "${TEST_JETSON:-0}" != "1" ]; then
+    # Use independent identity inputs so their largest sizes occur in different profiles.
+    IDENTITY_ONNX=/data/inferenceserver/${REPO_VERSION}/qa_identity_model_repository/onnx_nobatch_zero_3_float32/1/model.onnx
+    PROFILE_REPO=./pinned_input_models
+    mkdir -p "$PROFILE_REPO/pinned_input_profiles/1"
+    echo 'backend: "tensorrt"' > "$PROFILE_REPO/pinned_input_profiles/config.pbtxt"
+    MIN_SHAPES=INPUT0:1,INPUT1:1,INPUT2:1
+    PROFILE0=INPUT0:7424,INPUT1:20480,INPUT2:256  # FP32: 29 + 80 + 1 KiB
+    PROFILE1=INPUT0:25344,INPUT1:5120,INPUT2:256  # FP32: 99 + 20 + 1 KiB
+    /usr/src/tensorrt/bin/trtexec --onnx="$IDENTITY_ONNX" --skipInference \
+        --profile=0 --minShapes="$MIN_SHAPES" --optShapes="$PROFILE0" --maxShapes="$PROFILE0" \
+        --profile=1 --minShapes="$MIN_SHAPES" --optShapes="$PROFILE1" --maxShapes="$PROFILE1" \
+        --saveEngine="$PROFILE_REPO/pinned_input_profiles/1/model.plan" > pinned_input_profiles.build.log 2>&1 || \
+        { cat pinned_input_profiles.build.log; exit 1; }
+    SERVER_ARGS+=" --model-repository=$PROFILE_REPO"
+fi
 CLIENT_LOG="./test_load_default_optimization_profile.client.log"
 SERVER_LOG="./test_load_default_optimization_profile.inference_server.log"
 cp config.pbtxt ${DATADIR}/plan_float32_float32_float32/config.pbtxt && \
@@ -163,13 +181,15 @@ if [ "$SERVER_PID" == "0" ]; then
 fi
 
 set +e
-python $TRT_OP_TEST TrtDynamicShapeTest.test_load_default_optimization_profile >>$CLIENT_LOG 2>&1
+python $TRT_OP_TEST TrtDynamicShapeTest.test_load_default_optimization_profile \
+    TrtDynamicShapeTest.test_pinned_input_buffer_profiles \
+    TrtDynamicShapeTest.test_pinned_input_buffer_reuse >>$CLIENT_LOG 2>&1
 if [ $? -ne 0 ]; then
     echo -e "\n***\n*** Test Failed\n***"
     cat $CLIENT_LOG
     RET=1
 else
-    check_test_results $TEST_RESULT_FILE 1
+    check_test_results $TEST_RESULT_FILE 3
     if [ $? -ne 0 ]; then
         cat $CLIENT_LOG
         echo -e "\n***\n*** Test Result Verification Failed\n***"
@@ -180,6 +200,11 @@ set -e
 
 kill $SERVER_PID
 wait $SERVER_PID
+
+if [ "${TEST_JETSON:-0}" != "1" ] && [ "$(grep -Fc '1048576-byte pool reservation failed' "$SERVER_LOG")" -ne 1 ]; then
+    echo "Expected exactly one failed 1 MiB pinned input reservation in $SERVER_LOG"
+    RET=1
+fi
 
 # TrtDynamicShapeTest.test_select_optimization_profile
 # Note that this test needs to check server log for which OP is used
