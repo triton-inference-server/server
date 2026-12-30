@@ -1,4 +1,4 @@
-# Copyright (c) 2025, NVIDIA CORPORATION. All rights reserved.
+# Copyright (c) 2025-2026, NVIDIA CORPORATION. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -138,9 +138,14 @@ def _postprocess_messages(messages: List[ConversationMessage]) -> None:
             and isinstance(message["tool_calls"], list)
         ):
             for item in message["tool_calls"]:
-                item["function"]["arguments"] = json.loads(
-                    item["function"]["arguments"]
-                )
+                try:
+                    item["function"]["arguments"] = json.loads(
+                        item["function"]["arguments"]
+                    )
+                except json.JSONDecodeError as e:
+                    raise ClientError(
+                        "Assistant tool call arguments must be valid JSON"
+                    ) from e
 
 
 def parse_chat_messages(

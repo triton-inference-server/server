@@ -25,6 +25,7 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
+import copy
 import json
 import logging
 from pathlib import Path
@@ -741,6 +742,19 @@ class TestStreamingToolParseLimit:
 
         _, status = self._stream(client, "cancellation-status", with_tools=False)
         assert status == "cancelled"
+
+
+def test_invalid_tool_arguments_in_chat_history():
+    from engine.utils.chat import parse_chat_messages
+    from schemas.openai import CreateChatCompletionRequest
+    from utils.utils import ClientError
+
+    messages = copy.deepcopy(MESSAGES_WITH_TOOL_RESPONSE)
+    messages[2]["tool_calls"][0]["function"]["arguments"] = '{"city":'
+    request = CreateChatCompletionRequest(model="test-model", messages=messages)
+
+    with pytest.raises(ClientError, match="tool call arguments"):
+        parse_chat_messages(request.messages)
 
 
 # OpenAI allows a function without "parameters": it takes no arguments.
