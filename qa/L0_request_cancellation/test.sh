@@ -231,7 +231,14 @@ for ENTRY in "TestGrpcAsyncInferCancelExecutingRequest 1" \
         RET=1
     fi
 
-    cancel_count=$(grep -c "$CANCEL_LOG_LINE" $SERVER_LOG || true)
+    # The server may write the cancellation log line after the client exits.
+    for _ in $(seq 50); do
+        cancel_count=$(grep -c "$CANCEL_LOG_LINE" $SERVER_LOG || true)
+        if [ $cancel_count -ge $EXPECTED_CANCEL_COUNT ]; then
+            break
+        fi
+        sleep 0.1
+    done
     if [ $cancel_count -ne $EXPECTED_CANCEL_COUNT ]; then
         echo -e "\n***\n*** Unexpected cancellation count on $TEST_CASE. Expected $EXPECTED_CANCEL_COUNT but received $cancel_count.\n***"
         cat $SERVER_LOG
